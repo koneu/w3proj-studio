@@ -1,11 +1,16 @@
 // Find usages: every place of the map that refers to an object (by its id), a trigger variable or an imported file.
 // Pure: the callers hand in what they read (the object data, the triggers, the scripts, the placed objects, the map
-// info's item tables), each search function looks at one kind of place, and all give the same `Usage` shape, which the
-// Usages view lists and opens. The search for an import's path in the project's files is lib/formats/pathrefs and
+// info), each search function looks at one kind of place, and all give the same `Usage` shape, which the Usages view
+// lists and opens. The search for an import's path in the project's files is lib/formats/pathrefs and
 // builtin/import-manager/references.ts; `fileUsages` only turns its answer into this shape.
+//
+// The places an object or a variable is referred to are one list, REF_KINDS: each kind finds its references and
+// rewrites them (Change Object Id, Rename Variable: lib/rename.ts), so a kind the search learns can't be forgotten by
+// the rename.
 
 import { countPathRefs, samePathRef } from "./formats/pathrefs";
-import { modsOf, tokensOf, type RefObject } from "./objects/refs";
+import { modsOf, replaceIds, tokensOf, type RefObject } from "./objects/refs";
+import { matchesInText, replaceInCode, type ScriptLanguage } from "./script/codespans";
 import { textTriggers, type Eca, type Param, type TriggerFile } from "./triggers/wtg";
 
 /** What is looked for. */
@@ -24,7 +29,7 @@ export type Place =
   | { kind: "info" };
 
 /** The kinds of place, in the order the view lists them. */
-export const CATEGORIES = ["Triggers", "Scripts", "Object fields", "Drop tables", "Placed objects", "Files"] as const;
+export const CATEGORIES = ["Triggers", "Scripts", "Object fields", "Drop tables", "Placed objects", "Map info", "Files"] as const;
 export type Category = (typeof CATEGORIES)[number];
 
 export interface Usage {
@@ -47,13 +52,29 @@ export function rawcodePattern(id: string): RegExp {
   return new RegExp(`'${esc(id)}'|FourCC\\(\\s*["']${esc(id)}["']\\s*\\)`, "g");
 }
 
+/** An object in script: its rawcode (rawcodePattern), and the global the generator writes for a placed object of the
+ *  type (gg_unit_h001_0003, gg_item_…, gg_dest_…), which holds the id in its name. */
+export function objectPattern(id: string): RegExp {
+  return new RegExp(`'${esc(id)}'|FourCC\\(\\s*["']${esc(id)}["']\\s*\\)|(?<![A-Za-z0-9_])gg_(?:unit|item|dest)_${esc(id)}_\\d+(?![A-Za-z0-9_])`, "g");
+}
+
 /** A variable's name in script: the global the generator writes for a GUI variable, udg_<name>, as a whole word. */
 export function variablePattern(name: string): RegExp {
   return new RegExp(`(?<![A-Za-z0-9_])udg_${esc(name)}(?![A-Za-z0-9_])`, "g");
 }
 
 const patternOf = (s: Subject): RegExp | null =>
-  s.kind === "object" ? rawcodePattern(s.id) : s.kind === "variable" ? variablePattern(s.name) : null;
+  s.kind === "object" ? objectPattern(s.id) : s.kind === "variable" ? variablePattern(s.name) : null;
+
+/** What a match of patternOf(subject) becomes when the subject is called `to` now. */
+function renamedMatch(s: Subject, match: string, to: string): string {
+  if (s.kind === "variable") return `udg_${to}`;
+  if (s.kind !== "object") return match;
+  const g = /^gg_(?:unit|item|dest)_/.exec(match);
+  // The id sits right after the prefix, or right after the first quote (a rawcode, FourCC's string).
+  const at = g ? g[0].length : match.search(/["']/) + 1;
+  return match.slice(0, at) + to + match.slice(at + s.id.length);
+}
 
 /** A script's text with the parts the generator writes for every global left empty (the globals blocks, InitGlobals,
  *  CreateRegions, CreateCameras), the lines kept: a variable is declared and initialised there whether used or not. */
@@ -180,6 +201,11 @@ interface PlacedEntry {
   itemTable?: unknown;
   inventory?: { id?: unknown }[];
   abilities?: { id?: unknown }[];
+  /** The type whose look it shows (Reforged skins). */
+  skinId?: unknown;
+  /** A random placement's picks (lib/terrain/entryids.ts). */
+  randomId?: unknown;
+  randomUnits?: { id?: unknown }[];
 }
 
 const setsOf = (v: unknown): DropSets => (Array.isArray(v) ? v.filter(Array.isArray) as DropSets : []);
@@ -217,8 +243,29 @@ export function placedUsages(units: readonly PlacedEntry[], doodads: readonly Pl
     out.push({ category: "Placed objects", label: `${what}: ${nameOf(id)} (${id})`, detail: `${list.length} placed`, count: list.length, place: children[0].place, children });
   };
   group([...units, ...doodads].filter((p) => p.id === id), "Placed", () => "placed here");
-  group(units.filter((p) => p.id !== id && (p.inventory ?? []).some((x) => x?.id === id)), "In an inventory", () => "carries it");
-  group(units.filter((p) => p.id !== id && (p.abilities ?? []).some((x) => x?.id === id)), "As a modified ability", () => "has this ability");
+  group(units.filter((p) => p.id !== id && listOf(p.inventory).some((x) => x?.id === id)), "In an inventory", () => "carries it");
+  group(units.filter((p) => p.id !== id && listOf(p.abilities).some((x) => x?.id === id)), "As a modified ability", () => "has this ability");
+  group([...units, ...doodads].filter((p) => p.id !== id && p.skinId === id), "With its look", () => "shows it as its skin");
+  group(units.filter((p) => p.id !== id && (p.randomId === id || listOf(p.randomUnits).some((x) => x?.id === id))), "As a random pick", () => "may be placed as it");
+  return out;
+}
+
+/** A list of the file's (anything else: none), its entries as `T` (each still checked where it's used). */
+const listOf = <T = { id?: unknown } | null>(v: unknown): T[] => (Array.isArray(v) ? v : []);
+
+/** The map info's (war3map.w3i) own references: the tech and upgrade availability of players and the random groups'
+ *  lines. The item tables are drop tables (dropUsages). */
+interface InfoJson { techs?: { id?: unknown }[]; upgrades?: { id?: unknown }[]; unitTables?: { number?: number; name?: string; lines?: { ids?: unknown[] }[] }[] }
+export function mapInfoUsages(info: unknown, id: string): Usage[] {
+  if (!info || typeof info !== "object") return [];
+  const w = info as InfoJson, out: Usage[] = [];
+  const n = (list: unknown) => listOf<{ id?: unknown }>(list).filter((x) => x?.id === id).length;
+  if (n(w.techs)) out.push({ category: "Map info", label: "Techtree availability", detail: "map info (players' available techs)", count: n(w.techs), place: { kind: "info" } });
+  if (n(w.upgrades)) out.push({ category: "Map info", label: "Upgrade availability", detail: "map info (players' upgrades)", count: n(w.upgrades), place: { kind: "info" } });
+  for (const t of listOf<NonNullable<InfoJson["unitTables"]>[number]>(w.unitTables)) {
+    const c = listOf<{ ids?: unknown[] }>(t?.lines).reduce((s, l) => s + listOf(l?.ids).filter((x) => x === id).length, 0);
+    if (c) out.push({ category: "Map info", label: `Random group ${t.name ? `${t.name} (${t.number})` : t.number}`, detail: "map info random group", count: c, place: { kind: "info" } });
+  }
   return out;
 }
 
@@ -241,31 +288,203 @@ export interface UsageSources {
   units: PlacedEntry[];
   doodads: PlacedEntry[];
   itemTables: unknown;
+  /** The map info (war3map.w3i as its file holds it): availability and random groups; absent: not searched. */
+  mapInfo?: unknown;
   nameOf: (id: string) => string;
   /** Imports: the file search's answer for the path (the caller runs it: it reads the project's files). */
   files?: { files: { path: string; count: number }[]; raw: string[]; built: { path: string; lines: number[] }[] };
+  /** The map's script language: the triggers' custom script is in it (script files go by their extension). */
+  language?: ScriptLanguage;
+  /** For a rewrite: whether an object field is meant to hold ids (its metadata type); one that isn't (a tooltip naming
+   *  the id) is left as it is. Absent: every field counts. */
+  holdsIds?: (ext: string, field: string) => boolean;
 }
+
+/** What a rename is about: an object (its id) or a variable (its name). */
+export type RenameSubject = Exclude<Subject, { kind: "import" }>;
+
+/** One kind of place an object or a variable is referred to: how the search finds the references, and how a rename
+ *  rewrites them in the same sources, in place. `rewrite` changes what is a reference and gives back, as usages, what
+ *  it left: the subject only mentioned as text (in a string, a comment, a field not meant to hold ids). */
+export interface RefKind {
+  readonly id: string;
+  readonly subjects: readonly RenameSubject["kind"][];
+  find(subject: RenameSubject, s: UsageSources): Usage[];
+  rewrite(subject: RenameSubject, to: string, s: UsageSources): Usage[];
+}
+
+const CUSTOM_SCRIPT = "CustomScriptCode";
+const fileLanguage = (path: string): ScriptLanguage => (/\.lua$/i.test(path) ? "lua" : "jass");
+const times = (n: number) => (n === 1 ? "1 mention" : `${n} mentions`);
+
+/** How a subject is mentioned as text: an object's id as a word ("h001", 'h001', inside gg_unit_h001_0003), a
+ *  variable as udg_<name>. What a rename leaves in strings and comments is counted by it. */
+export function mentionPattern(s: RenameSubject): RegExp {
+  return s.kind === "object" ? new RegExp(`(?<![A-Za-z0-9])${esc(s.id)}(?![A-Za-z0-9])`, "g") : variablePattern(s.name);
+}
+
+/** The places a text file mentions the subject as text (a file no reference kind reads: an AI script, a table), as
+ *  "Files" usages for what a rename leaves. */
+export function textMentions(path: string, text: string, s: RenameSubject): Usage[] {
+  const n = (text.match(mentionPattern(s)) ?? []).length;
+  return n ? [{ category: "Files", label: path, detail: `${times(n)}, not read as a reference`, count: n, place: { kind: "file", path } }] : [];
+}
+
+/** A script text with the subject's references in code rewritten; how many mentions are left in strings and comments. */
+function rewriteCode(subject: RenameSubject, to: string, text: string, lang: ScriptLanguage): { text: string; left: number } {
+  const r = replaceInCode(text, patternOf(subject)!, (m) => renamedMatch(subject, m[0], to), lang);
+  return { text: r.text, left: matchesInText(r.text, mentionPattern(subject), lang).length };
+}
+
+/** GUI triggers: object parameters, variable parameters, and script text in their parameters. In a Custom Script
+ *  action's code a reference in code is rewritten (one in a string or comment there is left); in any other text
+ *  parameter (a message) it is only a mention. A variable parameter holding a placed object's global is code. */
+function rewriteTriggers(subject: RenameSubject, to: string, s: UsageSources): Usage[] {
+  const file = s.triggers;
+  if (!file) return [];
+  const re = patternOf(subject)!, mention = mentionPattern(subject);
+  const lang = s.language ?? "jass";
+  const left: Usage[] = [];
+  for (const it of file.items) {
+    if (!("ecas" in it) || it.type === 16 || it.isComment) continue;
+    let n = 0;
+    const visit = (p: Param, code: boolean) => {
+      if (subject.kind === "variable" && p.type === 1 && p.value === subject.name) p.value = to;
+      else if (subject.kind === "object" && p.type !== 1 && p.value === subject.id) p.value = to;
+      else if (typeof p.value === "string" && p.value) {
+        if (p.type === 1) { re.lastIndex = 0; p.value = p.value.replace(re, (m) => renamedMatch(subject, m, to)); }
+        else if (code) { const r = rewriteCode(subject, to, p.value, lang); p.value = r.text; n += r.left; }
+        else { mention.lastIndex = 0; n += (p.value.match(mention) ?? []).length; }
+      }
+      const call = p.call;
+      call?.params.forEach((q) => visit(q, call.name === CUSTOM_SCRIPT));
+      if (p.index) visit(p.index, false);
+    };
+    const walk = (e: Eca) => { e.params.forEach((p) => visit(p, e.name === CUSTOM_SCRIPT)); e.children.forEach(walk); };
+    it.ecas.forEach(walk);
+    if (n) left.push({ category: "Triggers", label: `Trigger ${it.name}`, detail: `${times(n)} in a text parameter or a script's string or comment`, count: n, place: { kind: "trigger", name: it.name } });
+  }
+  return left;
+}
+
+/** The custom script header and the custom-text triggers' texts: references in code. */
+function rewriteCustomText(subject: RenameSubject, to: string, s: UsageSources): Usage[] {
+  const custom = s.custom;
+  if (!custom) return [];
+  const lang = s.language ?? "jass";
+  const left: Usage[] = [];
+  const one = (text: string | null, label: string, name: string): string | null => {
+    if (!text) return text;
+    const r = rewriteCode(subject, to, text, lang);
+    if (r.left) left.push({ category: "Triggers", label, detail: `${times(r.left)} in a string or comment`, count: r.left, place: { kind: "trigger", name } });
+    return r.text;
+  };
+  const named = s.triggers ? textTriggers(s.triggers) : [];
+  custom.texts.forEach((t, i) => { if (named[i]) custom.texts[i] = one(t, `Trigger ${named[i].name}`, named[i].name); });
+  custom.header = one(custom.header, "Custom script header", "");
+  return left;
+}
+
+/** Script files (JASS, Lua by the extension): references in code. */
+function rewriteScripts(subject: RenameSubject, to: string, s: UsageSources): Usage[] {
+  const left: Usage[] = [];
+  for (const f of s.scripts) {
+    const lang = fileLanguage(f.path);
+    const r = rewriteCode(subject, to, f.text, lang);
+    f.text = r.text;
+    if (!r.left) continue;
+    // Where the entry opens: the first mention left.
+    const at = matchesInText(f.text, mentionPattern(subject), lang)[0] ?? 0;
+    const line = f.text.slice(0, at).split(/\r\n|\r|\n/).length;
+    left.push({ category: "Scripts", label: `${f.path}:${line}`, detail: `${times(r.left)} in a string or comment`, count: r.left, place: { kind: "script", path: f.path, line } });
+  }
+  return left;
+}
+
+/** Other objects' fields: the id in a field meant to hold ids is rewritten (separators stay); in another (a tooltip)
+ *  it is left, as a mention. */
+function rewriteObjectFields(subject: RenameSubject, to: string, s: UsageSources): Usage[] {
+  if (subject.kind !== "object") return [];
+  const id = subject.id, swap = new Map([[id, to]]), left: Usage[] = [];
+  for (const { ext, label, objects } of s.kinds) {
+    for (const o of objects) {
+      const self = o.id ?? o.base;
+      if (self === id) continue;
+      for (const m of modsOf(o)) {
+        if (typeof m.value !== "string" || !tokensOf(m.value).includes(id)) continue;
+        if (!s.holdsIds || s.holdsIds(ext, m.field ?? "")) m.value = replaceIds(m.value, swap);
+        else left.push({ category: "Object fields", label: `${label}: ${s.nameOf(self)} (${self})`, detail: `field ${m.field ?? ""} is text, not a list of ids`, count: tokensOf(m.value).filter((t) => t === id).length, place: { kind: "object", ext, id: self, field: m.field || undefined } });
+      }
+    }
+  }
+  return left;
+}
+
+/** An `{ id }` entry's id, when it is `from`. */
+const swapId = (x: { id?: unknown } | null | undefined, from: string, to: string) => { if (x && x.id === from) x.id = to; };
+
+/** Drop tables: placed units' and destructibles' item sets, the map info's item tables. */
+function rewriteDrops(subject: RenameSubject, to: string, s: UsageSources): Usage[] {
+  if (subject.kind !== "object") return [];
+  for (const p of [...s.units, ...s.doodads]) for (const set of setsOf(p.itemSets)) for (const d of set) swapId(d, subject.id, to);
+  if (Array.isArray(s.itemTables)) for (const t of s.itemTables as { sets?: unknown }[]) for (const set of setsOf(t?.sets)) for (const d of set) swapId(d, subject.id, to);
+  return [];
+}
+
+/** Placed objects: their type, look, random picks, carried items and abilities. */
+function rewritePlaced(subject: RenameSubject, to: string, s: UsageSources): Usage[] {
+  if (subject.kind !== "object") return [];
+  const id = subject.id;
+  for (const p of [...s.units, ...s.doodads]) {
+    const e = p as PlacedEntry & Record<string, unknown>;
+    for (const k of ["id", "skinId", "randomId"] as const) if (e[k] === id) e[k] = to;
+    for (const k of ["inventory", "abilities", "randomUnits"] as const) for (const x of listOf<{ id?: unknown }>(e[k])) swapId(x, id, to);
+  }
+  return [];
+}
+
+/** The map info's availability lists and random groups. */
+function rewriteMapInfo(subject: RenameSubject, to: string, s: UsageSources): Usage[] {
+  if (subject.kind !== "object" || !s.mapInfo || typeof s.mapInfo !== "object") return [];
+  const w = s.mapInfo as InfoJson, id = subject.id;
+  for (const x of [...listOf<{ id?: unknown }>(w.techs), ...listOf<{ id?: unknown }>(w.upgrades)]) swapId(x, id, to);
+  for (const t of listOf<NonNullable<InfoJson["unitTables"]>[number]>(w.unitTables)) {
+    for (const l of listOf<{ ids?: unknown[] }>(t?.lines)) {
+      const ids = l?.ids;
+      if (Array.isArray(ids)) ids.forEach((x, i) => { if (x === id) ids[i] = to; });
+    }
+  }
+  return [];
+}
+
+/** Every kind of place an object or a variable is referred to: what findUsages searches and a rename rewrites. */
+export const REF_KINDS: readonly RefKind[] = [
+  { id: "triggers", subjects: ["object", "variable"], find: (x, s) => triggerUsages(s.triggers, x), rewrite: rewriteTriggers },
+  { id: "customText", subjects: ["object", "variable"], find: (x, s) => customTextUsages(s.triggers, s.custom, x), rewrite: rewriteCustomText },
+  { id: "scripts", subjects: ["object", "variable"], find: (x, s) => s.scripts.flatMap((f) => scriptUsages(f.path, f.text, x, f.generated)), rewrite: rewriteScripts },
+  { id: "objectFields", subjects: ["object"], find: (x, s) => (x.kind === "object" ? objectFieldUsages(s.kinds, x.id, s.nameOf) : []), rewrite: rewriteObjectFields },
+  { id: "drops", subjects: ["object"], find: (x, s) => (x.kind === "object" ? dropUsages(s.units, s.doodads, s.itemTables, x.id, s.nameOf) : []), rewrite: rewriteDrops },
+  { id: "placed", subjects: ["object"], find: (x, s) => (x.kind === "object" ? placedUsages(s.units, s.doodads, x.id, s.nameOf) : []), rewrite: rewritePlaced },
+  { id: "mapInfo", subjects: ["object"], find: (x, s) => (x.kind === "object" ? mapInfoUsages(s.mapInfo, x.id) : []), rewrite: rewriteMapInfo },
+];
+
+/** The kinds that apply to a subject. */
+export const refKindsFor = (subject: RenameSubject): RefKind[] => REF_KINDS.filter((k) => k.subjects.includes(subject.kind));
+
+const byCategory = (a: Usage, b: Usage) => CATEGORIES.indexOf(a.category) - CATEGORIES.indexOf(b.category);
 
 /** All usages of a subject in the sources, listed by category in the view's order. */
 export function findUsages(subject: Subject, s: UsageSources): Usage[] {
-  const all: Usage[] = [];
-  if (subject.kind === "object") {
-    all.push(
-      ...triggerUsages(s.triggers, subject), ...customTextUsages(s.triggers, s.custom, subject),
-      ...s.scripts.flatMap((f) => scriptUsages(f.path, f.text, subject, f.generated)),
-      ...objectFieldUsages(s.kinds, subject.id, s.nameOf),
-      ...dropUsages(s.units, s.doodads, s.itemTables, subject.id, s.nameOf),
-      ...placedUsages(s.units, s.doodads, subject.id, s.nameOf),
-    );
-  } else if (subject.kind === "variable") {
-    all.push(
-      ...triggerUsages(s.triggers, subject), ...customTextUsages(s.triggers, s.custom, subject),
-      ...s.scripts.flatMap((f) => scriptUsages(f.path, f.text, subject, f.generated)),
-    );
-  } else {
-    all.push(...fileUsages(s.files ?? { files: [], raw: [], built: [] }), ...objectPathUsages(s.kinds, subject.path, s.nameOf));
+  if (subject.kind === "import") {
+    return [...fileUsages(s.files ?? { files: [], raw: [], built: [] }), ...objectPathUsages(s.kinds, subject.path, s.nameOf)].sort(byCategory);
   }
-  return all.sort((a, b) => CATEGORIES.indexOf(a.category) - CATEGORIES.indexOf(b.category));
+  return refKindsFor(subject).flatMap((k) => k.find(subject, s)).sort(byCategory);
+}
+
+/** Rewrites every reference of the subject in the sources (in place) to `to`, kind by kind; what was only mentioned as
+ *  text, and left, as usages. The subject's own definition (the object, the variable) is the caller's. */
+export function rewriteUsages(subject: RenameSubject, to: string, s: UsageSources): Usage[] {
+  return refKindsFor(subject).flatMap((k) => k.rewrite(subject, to, s)).sort(byCategory);
 }
 
 /** The usages as a question's text: how many uses and the first `max` places. Null when there are none. */

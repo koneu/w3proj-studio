@@ -29,6 +29,7 @@ import { readTogether } from "../../lib/together";
 import { requireMap } from "../../lib/formats/mapdoc";
 import { isFilesProject } from "../../lib/projectkind";
 import { registerUsages } from "./usages";
+import { registerRename } from "./rename";
 
 const VIEW = "w3.objectManager.tree";
 /** The editors whose unsaved state the rows follow (by editor id). */
@@ -256,13 +257,18 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     const t = n.target;
     const subject = t?.kind === "object" ? { kind: "object", id: t.id } : t?.kind === "variables" && t.name ? { kind: "variable", name: t.name } : t?.kind === "imports" && t.path ? { kind: "import", path: t.path } : null;
     if (subject) items.push({ label: "Find Usages", run: run(() => w3.commands.execute("w3.usages.findFor", subject)) });
+    // Across the map, in the files (rename.ts): every reference follows.
+    if (t?.kind === "object" && n.custom === true) items.push({ label: "Change Object Id…", run: run(() => w3.commands.execute("w3.usages.changeObjectId", t.id)) });
+    if (t?.kind === "variables" && t.name) items.push({ label: "Rename Variable…", run: run(() => w3.commands.execute("w3.usages.renameVariable", t.name)) });
     if (a.play) items.push("-", { label: "Play Sound", run: run(() => act(n, "play", rowsRoot)) });
     return items;
   };
 
+  const usagesView = registerUsages(w3, () => contents(w3, live, saved));
   ctx.subscriptions.push(
     w3.commands.register("w3.objectManager.refresh", () => load(true)),
-    registerUsages(w3, () => contents(w3, live, saved)),
+    usagesView,
+    registerRename(w3, usagesView.preview),
     // Part of the workbench's settled(): the menu's commands ended, a rebuild still due after an edit done now, and the
     // builds running (with the one a change during a build starts) ended.
     w3.commands.register("w3.objectManager.settle", async () => {

@@ -11,15 +11,8 @@ import { forgetWithGameFiles } from "../../lib/modecache";
 import { loadWorldEditStrings } from "../../lib/objects/metadata";
 import { h } from "../../workbench/dom";
 
-/** Metadata types holding one object code, and the object kinds offered. */
-export const OBJECT_CODE: Record<string, string[]> = {
-  unitCode: ["w3u"], abilCode: ["w3a"], upgradeCode: ["w3q"], heroAbilityCode: ["w3a"],
-};
-/** Metadata types holding a comma list of object codes. */
-export const OBJECT_LIST: Record<string, string[]> = {
-  unitList: ["w3u"], abilityList: ["w3a"], heroAbilityList: ["w3a"], itemList: ["w3t"], upgradeList: ["w3q"],
-  techList: ["w3u", "w3q", "w3t"], buffList: ["w3h"], abilitySkinList: ["w3a"], unitSkinList: ["w3u"], effectList: ["w3h"],
-};
+// The metadata types holding object codes (lib/objects/idfields.ts: Change Object Id goes by them too).
+export { OBJECT_CODE, OBJECT_LIST } from "../../lib/objects/idfields";
 
 export interface EditorType {
   /** one value, a comma list of values, or bit flags (bit n = entry with value n). */

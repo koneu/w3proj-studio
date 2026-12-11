@@ -14,6 +14,8 @@
     "commands": [
       { "id": "w3.usages.find", "when": "map", "title": "Find Usages…", "category": "Usages" },
       { "id": "w3.usages.unusedImports", "when": "map", "title": "Report Unused Imports", "category": "Usages" },
+      { "id": "w3.usages.changeObjectId", "when": "map", "title": "Change Object Id…", "category": "Usages" },
+      { "id": "w3.usages.renameVariable", "when": "map", "title": "Rename Variable…", "category": "Usages" },
       { "id": "w3.usages.findFor", "when": "map", "title": "Find Usages of a Subject", "category": "Usages", "hidden": true },
       { "id": "w3.usages.confirmDelete", "when": "map", "title": "Ask Before Deleting Used Things", "category": "Usages", "hidden": true },
       { "id": "w3.usages.shown", "when": "map", "title": "Usages: What the View Shows", "category": "Usages", "hidden": true },

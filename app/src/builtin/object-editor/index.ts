@@ -547,6 +547,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           w3.window.showContextMenu({ x: e.clientX, y: e.clientY }, [
             ...listMenu(),
             ...(many ? [] : [{ label: "Find Usages", run: () => void w3.commands.execute("w3.usages.findFor", { kind: "object", id: o.id || o.base }).catch(failed) }]),
+            // Across the map's saved files, every reference following (Object Manager: w3.usages.changeObjectId).
+            ...(many || !o.id ? [] : [{ label: "Change Object Id…", run: () => void w3.commands.execute("w3.usages.changeObjectId", o.id).catch(() => {}) }]),
             { label: many ? `Copy ${selection.size} objects` : "Copy", shortcut: "Ctrl+C", run: copySelection },
             { label: many ? `Export ${selection.size} objects…` : "Export Object…", run: () => void exportSelection().catch(failed) },
             "-",
