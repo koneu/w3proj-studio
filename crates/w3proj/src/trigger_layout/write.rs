@@ -40,14 +40,14 @@ pub(super) fn object(pairs: Vec<(&str, Value)>) -> Map<String, Value> {
     pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect()
 }
 
-pub(super) fn line(m: Map<String, Value>) -> Vec<u8> {
+pub(crate) fn line(m: Map<String, Value>) -> Vec<u8> {
     let mut s = Value::Object(m).to_string();
     s.push('\n');
     s.into_bytes()
 }
 
 /// A GUI trigger's JSON: one key per line; an ECA on one line unless it holds others (then one key per line too).
-pub(super) fn layout(v: &Value, indent: &str, top: bool, out: &mut String) {
+pub(crate) fn layout(v: &Value, indent: &str, top: bool, out: &mut String) {
     let inner = format!("{indent}  ");
     let nests = |m: &Map<String, Value>| ["ecas", "children"].iter().any(|k| m.get(*k).and_then(Value::as_array).is_some_and(|a| !a.is_empty()));
     match v {
@@ -78,7 +78,7 @@ pub(super) fn layout(v: &Value, indent: &str, top: bool, out: &mut String) {
 }
 
 /// triggers.json: one key per line, an array one element per line.
-pub(super) fn root_json(m: &Map<String, Value>) -> Vec<u8> {
+pub(crate) fn root_json(m: &Map<String, Value>) -> Vec<u8> {
     let mut out = String::from("{\n");
     for (i, (k, v)) in m.iter().enumerate() {
         out.push_str("  ");

@@ -13,6 +13,7 @@ use w3proj::{project, Registry};
 
 pub mod fastgame;
 pub mod flatview;
+pub mod mergedriver;
 pub mod mergehook;
 pub mod objectview;
 #[cfg(windows)]

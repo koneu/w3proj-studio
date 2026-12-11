@@ -11,6 +11,7 @@ pub mod format;
 pub mod header;
 pub(crate) mod json;
 pub mod lossless;
+pub mod merge;
 mod manifest_text;
 pub mod names;
 pub mod objdata;

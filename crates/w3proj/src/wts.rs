@@ -227,6 +227,37 @@ fn scan(text: &str) -> Vec<Block> {
     }
 }
 
+/// A file cut into what comes before its first string and one piece per string, from its `STRING` header up to the
+/// next header (what follows a text up to there goes with it): the pieces joined give the file back. The strings'
+/// numbers as whole numbers. None when a number is given twice or isn't a whole number below 2^53 (the merge driver,
+/// `crate::merge`, then leaves the file to git's text merge).
+pub(crate) fn pieces(text: &str) -> Option<(String, Vec<(u64, String)>)> {
+    let blocks = scan(text);
+    let head = text[..blocks.first().map_or(text.len(), |b| b.header)].to_string();
+    let mut out = Vec::with_capacity(blocks.len());
+    let mut seen = BTreeSet::new();
+    for (i, b) in blocks.iter().enumerate() {
+        let end = blocks.get(i + 1).map_or(text.len(), |n| n.header);
+        let n = b.num.value();
+        if !(n.fract() == 0.0 && (0.0..MAX_SAFE).contains(&n) && seen.insert(b.num)) {
+            return None;
+        }
+        out.push((n as u64, text[b.header..end].to_string()));
+    }
+    Some((head, out))
+}
+
+/// A string's piece (`pieces`) under another number: its header's digits replaced.
+pub(crate) fn renumbered_piece(piece: &str, to: u64) -> Option<String> {
+    let rest = piece.strip_prefix("STRING")?;
+    let space = rest.len() - rest.trim_start_matches(js_space).len();
+    let digits = rest[space..].bytes().take_while(u8::is_ascii_digit).count();
+    if digits == 0 {
+        return None;
+    }
+    Some(format!("STRING{}{to}{}", &rest[..space], &rest[space + digits..]))
+}
+
 /// The strings of a file by number (a number given twice: the last).
 pub fn strings(text: &str) -> BTreeMap<StringNum, String> {
     scan(text).into_iter().map(|b| (b.num, text[b.from..b.to].to_string())).collect()

@@ -1,0 +1,287 @@
+//! The merge driver end to end: a made-up project (the mini map, packed and unpacked into today's layout, with its
+//! trigger folders) in a temporary git repository, set up by `w3proj git-setup`, two branches merged by `git merge`
+//! with the driver git runs, then `w3proj check` and a pack of the result.
+//!
+//! - different objects, placed objects and triggers changed on each side: a merge without a conflict that keeps both
+//!   sides, checks no worse than the base and packs;
+//! - one field changed differently on both sides: git stops, the file stays valid (ours kept, `w3proj objects --check`
+//!   reads it), build/merge-conflicts.json lists the entry, `w3proj merge-conflicts --settle … --theirs` takes theirs;
+//! - a unit both sides placed under one number, the merged branch's trigger calling its own: renumbered, and
+//!   `--references` points the trigger at the new number; `w3proj terrain check` finds no number twice.
+//!
+//! Control: without the set-up the first merge conflicts as text (the placed units' file, two changes side by side).
+//!
+//! Without git it says so and passes (W3PROJ_REQUIRE_CORPUS=1 fails instead).
+
+mod common;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use serde_json::Value;
+
+struct TestDir(PathBuf);
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for e in fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let target = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() { copy_dir(&e.path(), &target) } else { fs::copy(e.path(), &target).unwrap(); }
+    }
+}
+
+fn said(o: &Output) -> String {
+    format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+}
+
+fn w3proj(args: &[&str], at: &Path) -> Output {
+    common::w3proj_cmd().args(args).current_dir(at).output().unwrap()
+}
+
+fn git(root: &Path, args: &[&str]) -> Output {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C").arg(root).args(["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"]).args(args);
+    common::hermetic(&mut cmd);
+    cmd.output().unwrap()
+}
+
+fn ok(o: Output, what: &str) -> Output {
+    assert!(o.status.success(), "{what}: {}", said(&o));
+    o
+}
+
+/// A repository holding the made-up project at `proj/` (today's layout: objects, terrain and triggers in folders),
+/// committed on `master`; with `setup`, the driver set up and committed too.
+fn repo(name: &str, setup: bool) -> (TestDir, PathBuf, PathBuf) {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("merge-driver-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let mini = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/mini-map");
+    let src = dir.join("src");
+    copy_dir(&mini, &src);
+    let map = dir.join("mini.w3x");
+    ok(w3proj(&["pack", &src.to_string_lossy(), "-o", &map.to_string_lossy()], &dir), "pack the mini map");
+    let root = dir.join("repo");
+    let proj = root.join("proj");
+    ok(w3proj(&["unpack", &map.to_string_lossy(), &proj.to_string_lossy()], &dir), "unpack it");
+    // Its triggers as folders (the unpack keeps war3map.wtg raw without the game's TriggerData.txt).
+    let _ = fs::remove_file(proj.join("map/war3map.wtg"));
+    let _ = fs::remove_file(proj.join("map/war3map.wct"));
+    copy_dir(&mini.join("map/triggers"), &proj.join("map/triggers"));
+    ok(git(&root, &["init", "-q", "-b", "master"]), "git init");
+    ok(git(&root, &["add", "-A"]), "git add");
+    ok(git(&root, &["commit", "-qm", "base"]), "commit");
+    if setup {
+        let o = ok(w3proj(&["git-setup", "proj"], &root), "git-setup");
+        assert!(said(&o).contains("installed"), "{}", said(&o));
+        ok(git(&root, &["add", "-A"]), "git add");
+        ok(git(&root, &["commit", "-qm", "merge driver"]), "commit");
+    }
+    (TestDir(dir), root, proj)
+}
+
+fn edit(path: &Path, from: &str, to: &str) {
+    let text = fs::read_to_string(path).unwrap();
+    assert!(text.contains(from), "{} lacks {from:?}", path.display());
+    fs::write(path, text.replacen(from, to, 1)).unwrap();
+}
+
+fn json(path: &Path) -> Value {
+    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+}
+
+fn write_json(path: &Path, v: &Value) {
+    let mut out = serde_json::to_vec_pretty(v).unwrap();
+    out.push(b'\n');
+    fs::write(path, out).unwrap();
+}
+
+/// Adds a placed footman numbered `n` at `x` to the units' file.
+fn add_unit(proj: &Path, n: u64, x: f64) {
+    let path = proj.join("map/terrain/main/units.json");
+    let mut doc = json(&path);
+    let units = doc["units"].as_array_mut().unwrap();
+    let mut u = units[0].clone();
+    u["editorId"] = n.into();
+    u["position"][0] = x.into();
+    units.push(u);
+    write_json(&path, &doc);
+}
+
+fn branch(root: &Path, name: &str, from: &str) {
+    ok(git(root, &["checkout", "-q", "-b", name, from]), "checkout");
+}
+
+fn commit(root: &Path, msg: &str) {
+    ok(git(root, &["commit", "-qam", msg]), "commit");
+}
+
+/// The problems `w3proj check` reports, as lines (check and message), sorted; and its exit code.
+fn check(proj: &Path) -> (Option<i32>, Vec<String>) {
+    let out = common::w3proj_cmd().arg("check").arg(proj).args(["--json", "--game"]).arg(proj.join("no-game-here")).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    let report: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("not a JSON report ({e}): {text}\n{}", String::from_utf8_lossy(&out.stderr)));
+    let mut rows: Vec<String> = report["rows"].as_array().unwrap().iter().map(|r| format!("{} {} {}", r["severity"], r["check"], r["message"])).collect();
+    rows.sort();
+    (out.status.code(), rows)
+}
+
+fn have_git() -> bool {
+    if Command::new("git").arg("--version").output().is_err() {
+        common::skip_or_fail("no git");
+        return false;
+    }
+    true
+}
+
+/// The base's units with a second footman (so each side can change another one), on `master`.
+fn two_units(root: &Path, proj: &Path) {
+    add_unit(proj, 10000, 64.0);
+    commit(root, "a second unit");
+}
+
+#[test]
+fn different_entries_merge_without_a_conflict_and_the_result_checks_and_packs() {
+    if !have_git() {
+        return;
+    }
+    let (_dir, root, proj) = repo("clean", true);
+    two_units(&root, &proj);
+    let (base_code, base_rows) = check(&proj);
+    // Theirs: the footman's attack targets, unit 2 moved, a trigger renamed, a variable added, a string changed.
+    branch(&root, "theirs", "master");
+    edit(&proj.join("map/objects/units/original/hfoo.json"), "ground,enemies", "ground,enemies,neutral");
+    let units = proj.join("map/terrain/main/units.json");
+    let mut doc = json(&units);
+    doc["units"][0]["position"][0] = 16.0.into();
+    write_json(&units, &doc);
+    edit(&proj.join("map/triggers/Foo_Setup/Foo_Init.gui.json"), "\"name\": \"Foo Init\"", "\"name\": \"Foo Init Renamed\"");
+    let vars = proj.join("map/triggers/variables.json");
+    let mut text = fs::read_to_string(&vars).unwrap();
+    text.push_str("{\"name\":\"theirCount\",\"type\":\"integer\",\"isArray\":false,\"arraySize\":1,\"initialized\":false,\"initialValue\":\"\",\"unknown\":1,\"node\":false}\n");
+    fs::write(&vars, text).unwrap();
+    commit(&root, "theirs");
+    // Ours: the ability's level 1 value, unit 10000's hit points, another trigger, another variable.
+    branch(&root, "ours", "master");
+    edit(&proj.join("map/objects/abilities/original/AHbz~c.json"), "\"value\": 8", "\"value\": 9");
+    let mut doc = json(&units);
+    doc["units"][1]["hp"] = 50.into();
+    write_json(&units, &doc);
+    edit(&proj.join("map/triggers/Foo_Setup/Foo_Branch.gui.json"), "\"enabled\": true", "\"enabled\": false");
+    let mut text = fs::read_to_string(&vars).unwrap();
+    text.push_str("{\"name\":\"ourCount\",\"type\":\"integer\",\"isArray\":false,\"arraySize\":1,\"initialized\":false,\"initialValue\":\"\",\"unknown\":1,\"node\":false}\n");
+    fs::write(&vars, text).unwrap();
+    commit(&root, "ours");
+    let merged = git(&root, &["merge", "--no-edit", "theirs"]);
+    assert!(merged.status.success(), "the merge conflicted: {}", said(&merged));
+    // Both sides are in.
+    assert!(fs::read_to_string(proj.join("map/objects/units/original/hfoo.json")).unwrap().contains("ground,enemies,neutral"));
+    assert!(fs::read_to_string(proj.join("map/objects/abilities/original/AHbz~c.json")).unwrap().contains("\"value\": 9"));
+    let doc = json(&units);
+    assert_eq!((doc["units"][0]["position"][0].as_f64(), doc["units"][1]["hp"].as_i64()), (Some(16.0), Some(50)));
+    let vars_text = fs::read_to_string(&vars).unwrap();
+    assert!(vars_text.contains("ourCount") && vars_text.contains("theirCount"), "{vars_text}");
+    assert!(fs::read_to_string(proj.join("map/triggers/Foo_Setup/Foo_Init.gui.json")).unwrap().contains("Foo Init Renamed"));
+    assert!(!proj.join("build/merge-conflicts.json").exists());
+    // The result checks as the base did and packs.
+    let (code, rows) = check(&proj);
+    assert_eq!((code, rows), (base_code, base_rows), "w3proj check of the merge");
+    ok(w3proj(&["triggers", "proj", "--check"], &root), "Check Trigger Tree");
+    ok(w3proj(&["objects", "proj", "--check"], &root), "Check Objects");
+    let out = root.join("merged.w3x");
+    ok(w3proj(&["pack", "proj", "-o", &out.to_string_lossy(), "--force-stale", "--keep-objects"], &root), "pack the merge");
+    assert!(out.is_file());
+}
+
+#[test]
+fn without_the_set_up_the_same_merge_conflicts_as_text() {
+    if !have_git() {
+        return;
+    }
+    let (_dir, root, proj) = repo("control", false);
+    two_units(&root, &proj);
+    let units = proj.join("map/terrain/main/units.json");
+    branch(&root, "theirs", "master");
+    let mut doc = json(&units);
+    doc["units"][0]["hp"] = 7.into();
+    write_json(&units, &doc);
+    commit(&root, "theirs");
+    branch(&root, "ours", "master");
+    let mut doc = json(&units);
+    doc["units"][0]["mana"] = 7.into();
+    write_json(&units, &doc);
+    commit(&root, "ours");
+    assert!(!git(&root, &["merge", "--no-edit", "theirs"]).status.success(), "git's text merge takes two changes on neighbouring lines for a conflict");
+}
+
+#[test]
+fn a_real_conflict_leaves_the_file_valid_and_lists_the_entry() {
+    if !have_git() {
+        return;
+    }
+    let (_dir, root, proj) = repo("conflict", true);
+    let hfoo = proj.join("map/objects/units/original/hfoo.json");
+    branch(&root, "theirs", "master");
+    edit(&hfoo, "ground,enemies", "air");
+    commit(&root, "theirs");
+    branch(&root, "ours", "master");
+    edit(&hfoo, "ground,enemies", "ground");
+    edit(&proj.join("map/objects/abilities/original/AHbz~c.json"), "\"value\": 8", "\"value\": 9");
+    commit(&root, "ours");
+    let merged = git(&root, &["merge", "--no-edit", "theirs"]);
+    assert!(!merged.status.success(), "a conflict stops the merge: {}", said(&merged));
+    // The file is valid, ours kept; no conflict markers.
+    let text = fs::read_to_string(&hfoo).unwrap();
+    assert!(text.contains("\"value\": \"ground\"") && !text.contains("<<<<<<<"), "{text}");
+    ok(w3proj(&["objects", "proj", "--check"], &root), "Check Objects reads the conflicted file");
+    // The side file lists the entry.
+    let side = json(&proj.join("build/merge-conflicts.json"));
+    let rec = &side["files"]["map/objects/units/original/hfoo.json"];
+    assert_eq!(rec["conflicts"][0]["id"], "data/mods/ua1p", "{side}");
+    let listed = w3proj(&["merge-conflicts", "proj"], &root);
+    assert_eq!(listed.status.code(), Some(1));
+    assert!(said(&listed).contains("map/objects/units/original/hfoo.json#data/mods/ua1p"), "{}", said(&listed));
+    // Settled as theirs: theirs' value, the side file gone, the file staged; the merge commits.
+    ok(w3proj(&["merge-conflicts", "proj", "--settle", "map/objects/units/original/hfoo.json", "--theirs", "--stage"], &root), "settle");
+    assert!(fs::read_to_string(&hfoo).unwrap().contains("\"value\": \"air\""));
+    assert!(!proj.join("build/merge-conflicts.json").exists());
+    ok(git(&root, &["commit", "--no-edit"]), "commit the merge");
+}
+
+#[test]
+fn a_number_both_sides_placed_is_renumbered_and_its_references_follow() {
+    if !have_git() {
+        return;
+    }
+    let (_dir, root, proj) = repo("renumber", true);
+    let trigger = proj.join("map/triggers/Foo_Setup/Foo_Init.gui.json");
+    branch(&root, "theirs", "master");
+    add_unit(&proj, 10000, 300.0);
+    edit(&trigger, "{\"type\":3,\"value\":\"\\\"hello\\\"\"}", "{\"type\":1,\"value\":\"gg_unit_hfoo_10000\"}");
+    commit(&root, "theirs");
+    branch(&root, "ours", "master");
+    add_unit(&proj, 10000, 100.0);
+    commit(&root, "ours");
+    let merged = git(&root, &["merge", "--no-edit", "theirs"]);
+    assert!(!merged.status.success(), "a renumbering stops the merge so references can follow: {}", said(&merged));
+    let doc = json(&proj.join("map/terrain/main/units.json"));
+    let placed: Vec<(i64, f64)> = doc["units"].as_array().unwrap().iter().map(|u| (u["editorId"].as_i64().unwrap(), u["position"][0].as_f64().unwrap())).collect();
+    assert_eq!(placed, [(2, 0.0), (10000, 100.0), (10001, 300.0)]);
+    // The trigger still names the old number until the references follow.
+    assert!(fs::read_to_string(&trigger).unwrap().contains("gg_unit_hfoo_10000"));
+    ok(w3proj(&["merge-conflicts", "proj", "--references", "--stage"], &root), "follow the references");
+    let text = fs::read_to_string(&trigger).unwrap();
+    assert!(text.contains("gg_unit_hfoo_10001") && !text.contains("gg_unit_hfoo_10000"), "{text}");
+    assert!(!proj.join("build/merge-conflicts.json").exists());
+    ok(git(&root, &["add", "-A", "proj/map"]), "add");
+    ok(git(&root, &["commit", "--no-edit"]), "commit the merge");
+    ok(w3proj(&["terrain", "check", "proj"], &root), "no creation number twice");
+}
