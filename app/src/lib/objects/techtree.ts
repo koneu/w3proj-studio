@@ -6,15 +6,50 @@
 // that researches or sells it, or the unit it upgrades, to the thing made available.
 
 export type TechKind = "unit" | "building" | "hero" | "upgrade" | "item" | "ability";
-export type EdgeKind = "builds" | "trains" | "researches" | "upgrades" | "requires" | "sells" | "has";
+export type EdgeKind = "builds" | "trains" | "researches" | "upgrades" | "requires" | "sells" | "has" | "summons" | "morphs" | "trigger" | "either";
 
 /** What the legend says for each edge kind. */
 export const EDGE_LABELS: Record<EdgeKind, string> = {
   builds: "builds", trains: "trains", researches: "researches", upgrades: "upgrades to", requires: "requires", sells: "sells", has: "has ability",
+  summons: "summons", morphs: "morphs into", trigger: "made by trigger", either: "or equivalent",
 };
 export const EDGE_KINDS = Object.keys(EDGE_LABELS) as EdgeKind[];
 
-export interface TechRequirement { id: string; /** The level or tier needed (an upgrade's level, a building's count), where the data has one. */ level?: number }
+export interface TechRequirement {
+  id: string;
+  /** The level or amount needed of the required object (an upgrade's level, a building's count), where the data has one. */
+  level?: number;
+  /** The tier of the object (a hero's first, second, third; an upgrade's level) this requirement is for; absent: it is the only one. */
+  tier?: number;
+}
+
+/** What an ability makes: a unit it summons, spawns or creates, or one a unit turns into. */
+export interface TechMake { id: string; kind: "summons" | "morphs" }
+
+/** What an ability's unit-type data field means, from its label ("Summoned Unit Type", "Alternate Form Unit", "Allowed
+ *  Unit Type"): `summons` (makes the unit), `morphs` (a unit turns into it) or null (names a unit without making it:
+ *  one allowed, required, preserved, lured or counted, a corpse, a partner). */
+export function makeKindOf(label: string): TechMake["kind"] | null {
+  const l = label.toLowerCase();
+  if (/allowed|required|corpse|preserve|lure|limit check|partner|destructible/.test(l)) return null;
+  if (/morph|alternate|normal form|conver|resulting|new unit/.test(l)) return "morphs";
+  return "summons";
+}
+
+/** The requirement lists of an object's tiers (index 0 is tier 1) as requirements; a tier is named only when the object
+ *  has requirements in a later one (or `always`: an upgrade's levels). `amounts[i]` pairs with `ids[i]`. */
+export function tieredRequirements(tiers: readonly { ids: readonly string[]; amounts?: readonly (number | undefined)[] }[], always = false): TechRequirement[] {
+  const named = always || tiers.some((t, i) => i > 0 && t.ids.length > 0);
+  const out: TechRequirement[] = [];
+  tiers.forEach((t, i) => t.ids.forEach((id, j) => {
+    const r: TechRequirement = { id };
+    const amount = t.amounts?.[j];
+    if (amount !== undefined) r.level = amount;
+    if (named) r.tier = i + 1;
+    out.push(r);
+  }));
+  return out;
+}
 
 /** One object as the tech tree reads it. The lists hold object ids. */
 export interface TechObject {
@@ -28,6 +63,8 @@ export interface TechObject {
   changed: boolean;
   gold?: number; lumber?: number; time?: number; foodUsed?: number; foodMade?: number;
   requires?: TechRequirement[];
+  /** An ability's units. */
+  makes?: TechMake[];
   builds?: string[]; trains?: string[]; researches?: string[]; upgradesTo?: string[]; sells?: string[]; sellsItems?: string[]; abilities?: string[];
 }
 
@@ -45,11 +82,15 @@ export interface TechOptions {
   items?: boolean;
   /** Ids of custom units that are placed on the map or named by a trigger; without it nobody can tell, and no unit is called an orphan. */
   placed?: ReadonlySet<string>;
+  /** The ids a trigger or script names (a subset of what is placed or named: which of them the map script makes). They get a "made by trigger" edge when abilities are shown. */
+  scripted?: ReadonlySet<string>;
+  /** For a requirement id (a real object or a stand-in such as a "town hall" tier): the ids that count as it (the game's DependencyOr). */
+  equivalents?: ReadonlyMap<string, readonly string[]>;
 }
 
 export interface TechNode {
   id: string;
-  kind: TechKind | "missing";
+  kind: TechKind | "missing" | "any" | "trigger";
   name: string;
   custom: boolean;
   changed: boolean;
@@ -60,9 +101,15 @@ export interface TechNode {
   y: number;
   /** In a finding. */
   problem: boolean;
+  /** An "any of" node: the ids that count for it. */
+  members?: string[];
 }
 
-export interface TechEdge { from: string; to: string; kind: EdgeKind; level?: number }
+export interface TechEdge { from: string; to: string; kind: EdgeKind; level?: number; tier?: number }
+
+/** The node standing for what the map's triggers and scripts make, and the id prefix of an "any of" node. */
+export const TRIGGER_NODE = "map:triggers";
+export const anyId = (id: string) => `any:${id}`;
 
 export type FindingKind = "missing" | "cycle" | "orphan";
 export interface TechFinding { kind: FindingKind; message: string; nodes: string[] }
@@ -75,17 +122,43 @@ const idsOf = (l: readonly string[] | undefined) => [...new Set((l ?? []).map((s
 
 /** Every edge of the objects. An id naming no object is `missing` (listed, with who names it). Items and abilities are
  *  left out, and not looked for, unless asked for. */
-function edgesOf(objects: ReadonlyMap<string, TechObject>, opts: { abilities: boolean; items: boolean }) {
+function edgesOf(objects: ReadonlyMap<string, TechObject>, opts: { abilities: boolean; items: boolean; scripted?: ReadonlySet<string>; equivalents?: ReadonlyMap<string, readonly string[]> }) {
   const edges: TechEdge[] = [];
   /** `owner`: the object whose list names `id`. */
   const missing: { owner: string; id: string; kind: EdgeKind }[] = [];
-  const add = (from: string, to: string, kind: EdgeKind, level?: number) => {
+  /** The "any of" nodes: id → what they are for. */
+  const groups = new Map<string, string>();
+  const add = (from: string, to: string, kind: EdgeKind, level?: number, tier?: number) => {
     const owner = kind === "requires" ? to : from, named = kind === "requires" ? from : to;
     if (!objects.has(named)) missing.push({ owner, id: named, kind });
-    edges.push(level === undefined ? { from, to, kind } : { from, to, kind, level });
+    const e: TechEdge = { from, to, kind };
+    if (level !== undefined) e.level = level;
+    if (tier !== undefined) e.tier = tier;
+    edges.push(e);
   };
   for (const o of objects.values()) {
-    for (const r of o.requires ?? []) { if (!BLANK.has(r.id.trim())) add(r.id.trim(), o.id, "requires", r.level); }
+    for (const r of o.requires ?? []) {
+      const id = r.id.trim();
+      if (BLANK.has(id)) continue;
+      // Where the game counts others as this requirement, one "any of" node takes the place of it: they all point to it,
+      // and it points to whoever requires it (once for each requirer, not once for each of the equivalents).
+      const alts = idsOf(opts.equivalents?.get(id) as string[] | undefined).filter((a) => a !== id && objects.has(a));
+      if (alts.length) {
+        const group = anyId(id);
+        if (!groups.has(group)) {
+          groups.set(group, id);
+          for (const a of objects.has(id) ? [id, ...alts] : alts) edges.push({ from: a, to: group, kind: "either" });
+        }
+        const e: TechEdge = { from: group, to: o.id, kind: "requires" };
+        if (r.level !== undefined) e.level = r.level;
+        if (r.tier !== undefined) e.tier = r.tier;
+        edges.push(e);
+        continue;
+      }
+      add(id, o.id, "requires", r.level, r.tier);
+    }
+    if (opts.abilities) for (const m of o.makes ?? []) if (objects.has(m.id)) edges.push({ from: o.id, to: m.id, kind: m.kind });
+    if (opts.abilities && opts.scripted && o.kind !== "ability" && opts.scripted.has(o.id)) edges.push({ from: TRIGGER_NODE, to: o.id, kind: "trigger" });
     for (const id of idsOf(o.builds)) add(o.id, id, "builds");
     for (const id of idsOf(o.trains)) add(o.id, id, "trains");
     for (const id of idsOf(o.researches)) add(o.id, id, "researches");
@@ -94,7 +167,7 @@ function edgesOf(objects: ReadonlyMap<string, TechObject>, opts: { abilities: bo
     if (opts.items) for (const id of idsOf(o.sellsItems)) add(o.id, id, "sells");
     if (opts.abilities) for (const id of idsOf(o.abilities)) add(o.id, id, "has");
   }
-  return { edges, missing };
+  return { edges, missing, groups };
 }
 
 /** The groups of objects that require each other round (a requirement of itself too): strongly connected parts of the
@@ -159,7 +232,7 @@ export function buildTechGraph(list: readonly TechObject[], opts: TechOptions): 
   const objects = new Map<string, TechObject>();
   for (const o of list) objects.set(o.id, o);
   const withItems = opts.items === true, withAbilities = opts.abilities === true;
-  const { edges: all, missing } = edgesOf(objects, { abilities: withAbilities, items: withItems });
+  const { edges: all, missing, groups } = edgesOf(objects, { abilities: withAbilities, items: withItems, scripted: opts.scripted, equivalents: opts.equivalents });
   const visible = (o: TechObject) => (o.kind !== "item" || withItems) && (o.kind !== "ability" || withAbilities);
 
   // The ids shown.
@@ -189,9 +262,26 @@ export function buildTechGraph(list: readonly TechObject[], opts: TechOptions): 
     }
   }
 
+  // What makes a shown unit (an ability's summons and morphs) is shown with it when abilities are; so are the "any of"
+  // nodes of what a shown object requires, and the node of the triggers.
+  if (scope.kind !== "object" && withAbilities) {
+    for (const e of all) if ((e.kind === "summons" || e.kind === "morphs") && cores.has(e.to)) shown.add(e.from);
+  }
+  for (const e of all) {
+    if (e.kind === "requires" && groups.has(e.from) && shown.has(e.to)) shown.add(e.from);
+    if (e.kind === "trigger" && shown.has(e.to)) shown.add(e.from);
+  }
   const edges = all.filter((e) => shown.has(e.from) && shown.has(e.to));
   const nodes: TechNode[] = [];
   for (const id of [...shown].sort()) {
+    const equal = groups.get(id);
+    if (equal !== undefined) {
+      const named = objects.get(equal);
+      const members = all.filter((e) => e.kind === "either" && e.to === id).map((e) => e.from).sort();
+      nodes.push({ id, kind: "any", name: named ? `${named.name || equal} or equivalent` : `${equal}: any of`, custom: false, changed: false, layer: 0, x: 0, y: 0, problem: false, members });
+      continue;
+    }
+    if (id === TRIGGER_NODE) { nodes.push({ id, kind: "trigger", name: "Triggers and scripts", custom: false, changed: false, layer: 0, x: 0, y: 0, problem: false }); continue; }
     const o = objects.get(id);
     if (!o) { nodes.push({ id, kind: "missing", name: id, custom: false, changed: false, layer: 0, x: 0, y: 0, problem: true }); continue; }
     nodes.push({
@@ -227,10 +317,12 @@ export function buildTechGraph(list: readonly TechObject[], opts: TechOptions): 
   // A custom unit or building nothing makes available.
   const made = new Set<string>();
   for (const e of all) if (e.kind === "builds" || e.kind === "trains" || e.kind === "sells" || e.kind === "upgrades") made.add(e.to);
+  // An ability's summons, morphs and spawns count whether or not abilities are shown.
+  for (const o of objects.values()) for (const m of o.makes ?? []) made.add(m.id);
   for (const o of objects.values()) {
     if (!opts.placed || !o.custom || !shown.has(o.id) || (o.kind !== "unit" && o.kind !== "building" && o.kind !== "hero")) continue;
-    if (made.has(o.id) || opts.placed.has(o.id)) continue;
-    flag("orphan", `${label(o.id)} is custom and nothing trains, builds or places it.`, [o.id]);
+    if (made.has(o.id) || opts.placed.has(o.id) || opts.scripted?.has(o.id)) continue;
+    flag("orphan", `${label(o.id)} is custom and nothing trains, builds, summons or places it, and no trigger names it.`, [o.id]);
   }
 
   const graph: TechGraph = { nodes, edges, findings, layers: 0 };

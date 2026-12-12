@@ -1366,6 +1366,8 @@ textarea.newmap-input { resize: vertical; font: inherit; }
 .tt-node.tt-upgrade rect { fill: #2e2a3a; }
 .tt-node.tt-item rect, .tt-node.tt-ability rect { fill: #26332e; }
 .tt-node.tt-missing rect { fill: #3a2426; }
+.tt-node.tt-any rect { fill: #2a2f36; stroke-dasharray: 3 3; }
+.tt-node.tt-trigger rect { fill: #2c3a2a; }
 .tt-node.custom rect { stroke: var(--accent); stroke-width: 3; }
 .tt-node.changed rect { stroke: var(--accent); stroke-dasharray: 5 3; }
 .tt-node.problem rect { stroke: #e06c75; stroke-width: 3; }
