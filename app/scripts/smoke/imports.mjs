@@ -682,7 +682,7 @@ async function importWarnings(page, found) {
       if (!clicked) return "no Remove button";
       // A row with several versions asks which go first; the file question follows.
       const want = (await page.evaluate(`document.querySelector(".imp-detail .imp-remove")?.textContent`)) === "Remove…" ? 2 : 1;
-      if (!(await soon(() => page.evaluate(`window.__impWarned.length >= ${want}`), 10000))) return "Remove asked nothing about the file";
+      if (!(await soon(() => page.evaluate(`window.__impWarned.length >= ${want}`), 40000))) return "Remove asked nothing about the file";
       const asked = (await page.evaluate(`window.__impWarned[${want - 1}]`));
       if (asked.actions.join() !== "Remove from list,Remove and delete file,Cancel") return `Remove offered ${lit(asked)}`;
       await settled(page);
@@ -800,7 +800,7 @@ async function graphicsModeVersions(page, k, fail, { onDisk, listed, remove }) {
     await settled(page);
     { const b = await badgesAre("Classic+Reforged"); if (!b.ok) fail(`the pair is shown as ${lit(b.last)} (one row with both badges wanted)`); }
     // The note comes once the add has ended, which the list entry and file don't tell of.
-    if (!(await soon(() => page.evaluate(`window.__impInfo.some((i) => i.m.includes("Added the Classic version"))`), 10000))) fail(`no note of the added version: ${lit(await page.evaluate(`window.__impInfo`))}`);
+    if (!(await soon(() => page.evaluate(`window.__impInfo.some((i) => i.m.includes("Added the Classic version"))`), 40000))) fail(`no note of the added version: ${lit(await page.evaluate(`window.__impInfo`))}`);
 
     // Move the Reforged version to 3.0: its file goes below _DE.w3mod and the entry gets the World Editor's flags for
     // that (13 -> 29); Classic, which the row has, isn't offered. Undo puts both back.

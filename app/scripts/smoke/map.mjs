@@ -22,6 +22,8 @@ async function newMaps(page, found) {
   for (const { args, size } of NEW_MAPS) {
     const fail = (what) => found.push(`new map "${args.name}": ${what}`);
     try {
+      // A run started again after a webview crash finds the first try's folder: new_map refuses an existing one.
+      rmSync(join(folder, args.name), { recursive: true, force: true });
       await tool("new_map", { ...args, folder });
       const root = await page.evaluate(`w3.workspace.project()?.root`);
       const names = new Set(walk(join(root, "map")).map((p) => relative(join(root, "map"), p).replaceAll("\\", "/")));
@@ -64,10 +66,15 @@ async function newMaps(page, found) {
       // The build is done when it says so ("Packed … files → <map>"): the file can be there before it is whole.
       const packedToast = `[...document.querySelectorAll(".notification, .toast")].some((e) => e.textContent.includes("Packed ") && e.textContent.includes(${lit(basename(map))}))`;
       await page.evaluate(`document.querySelectorAll(".notification, .toast").forEach((e) => e.remove())`);
-      await page.evaluate(`void w3.commands.execute("w3.project.pack")`);
+      // Its own end is waited for, done or refused (the command rejects then): a busy PC took over 20 s for it, and
+      // the check went on to the next map with this build still running.
+      await page.evaluate(`(() => { window.__newMapPack = null; void w3.commands.execute("w3.project.pack").catch((e) => { window.__newMapPack = String(e?.message ?? e); }); })()`);
       try {
-        await until("the build", async () => existsSync(map) && (await page.evaluate(packedToast)), 20000);
+        await until("the build", async () => (existsSync(map) && (await page.evaluate(packedToast))) || !!(await page.evaluate(`window.__newMapPack`)), 240000);
+        const refused = await page.evaluate(`window.__newMapPack`);
+        if (refused) throw new Error(`the build was refused: ${refused}`);
       } catch (e) {
+        if (/the build was refused/.test(e.message)) throw e;
         throw new Error(`no map at ${map}: ${await page.evaluate(`[...document.querySelectorAll(".notification, .toast, .notifications *")].map((e) => e.textContent).join(" | ").slice(0, 300)`)}`);
       }
       await settled(page);

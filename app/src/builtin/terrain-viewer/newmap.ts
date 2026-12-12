@@ -386,10 +386,12 @@ export function placements(t: Terrain, margins: readonly number[] = MARGINS): { 
   const [sx, sy] = playableCentre(t, margins);
   return {
     doodads: { format: "w3proj.doodads/1", magic: "W3do", version: 13, subversion: 11, doodads: [], specialVersion: 0, specials: [] },
+    // Hit points and mana -1 from the start: what every later save of Studio writes for a 0 (lib/terrain/owner.ts
+    // savedUnitValues; decided 2026-11-22), so the first save in the terrain view doesn't change the file.
     units: {
       format: "w3proj.units/1", magic: "W3do", version: 13, subversion: 9, units: [{
         id: "sloc", variation: 0, position: [sx, sy, heightAt(t, sx, sy)], angle: 4.712389, scale: [1, 1, 1], skinId: "sloc",
-        preFlags: 0xffffffff, flags: 2, player: 0, unknown1: 0, unknown2: 0, hp: 0, mana: 0, itemSets: [], gold: 0,
+        preFlags: 0xffffffff, flags: 2, player: 0, unknown1: 0, unknown2: 0, hp: -1, mana: -1, itemSets: [], gold: 0,
         targetAcquisition: 0, level: 0, inventory: [], abilities: [], randomType: 0, randomLevel: "010000", randomClass: 0,
         color: -1, waygate: -1, editorId: 0, trailer: [0, 0], extras: [],
       }],

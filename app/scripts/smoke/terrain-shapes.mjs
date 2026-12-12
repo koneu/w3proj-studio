@@ -231,11 +231,8 @@ async function heightMapTools(page, found) {
     await field("scale", 2);
     await field("seed", 7);
     await page.evaluate(`(() => { const i = document.querySelector(".painter-strength input"); i.value = "200"; i.dispatchEvent(new Event("input", { bubbles: true })); })()`);
-    // The editor's own save writes the start location's hp and mana as -1 where the AI tool's edit left 0 (the same
-    // file otherwise): one click and its undo first, so that what the strokes are compared with is the editor's.
-    await click();
-    await page.evaluate(`w3.commands.execute("workbench.undo")`);
-    await k.save();
+    // A new map's start location has the values the editor's save writes (-1), so the saved files are the base as
+    // they are.
     const base = mapFiles();
     await click();
     const hilled = mapFiles();
