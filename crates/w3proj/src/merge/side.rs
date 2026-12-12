@@ -93,10 +93,22 @@ pub fn write(project: &Path, side: &SideFile) -> Result<bool> {
     Ok(true)
 }
 
-/// The project a folder belongs to: the nearest folder from it upwards with a `w3proj.toml` (a campaign's chapter map
-/// belongs to its campaign), else the folder itself.
+/// The project a folder belongs to: the nearest folder from it upwards with a `w3proj.toml`, else the folder itself;
+/// a campaign's chapter map (`<campaign>/maps/<chapter>/`, a project of its own) belongs to its campaign, whose side
+/// file names the chapter in each file's path (`maps/<chapter>/map/…`).
 pub fn project_root(start: &Path) -> PathBuf {
-    start.ancestors().find(|d| d.join(crate::project::MANIFEST).is_file()).unwrap_or(start).to_path_buf()
+    let Some(found) = start.ancestors().find(|d| d.join(crate::project::MANIFEST).is_file()) else { return start.to_path_buf() };
+    match found.parent().filter(|p| p.file_name().is_some_and(|n| n == crate::project::MAPS_DIR)).and_then(Path::parent) {
+        Some(campaign) if campaign.join(crate::project::MANIFEST).is_file() => campaign.to_path_buf(),
+        _ => found.to_path_buf(),
+    }
+}
+
+/// The chapter folder a file of the project (from its root) is in: `maps/<chapter>/…` gives `<chapter>`; None for the
+/// project's own files (a map's, a campaign's own).
+pub fn chapter_of(file: &str) -> Option<&str> {
+    let mut parts = file.split('/');
+    (parts.next() == Some(crate::project::MAPS_DIR)).then(|| parts.next()).flatten().filter(|c| !c.is_empty() && file.len() > crate::project::MAPS_DIR.len() + c.len() + 2)
 }
 
 /// A file's record merged again with `choices` (the numbers it gave before: never new ones).
@@ -194,6 +206,9 @@ fn free_number(map_dir: &Path, rel: &str, kind: super::FileKind, k: RefKind, use
 pub struct Entry {
     /// The file, from the project's root.
     pub file: String,
+    /// The campaign's chapter the file is in (its folder under `maps/`); none for the project's own files.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chapter: Option<String>,
     /// "conflict" (settled as ours or theirs) or "renumbered" (its references follow, `backend::mergedriver`).
     pub kind: &'static str,
     pub id: String,
@@ -208,12 +223,14 @@ pub fn entries(project: &Path) -> Result<Vec<Entry>> {
     let Some(side) = read(project)? else { return Ok(Vec::new()) };
     let mut out = Vec::new();
     for (file, rec) in &side.files {
+        let chapter = chapter_of(file).map(str::to_string);
         for c in &rec.conflicts {
-            out.push(Entry { file: file.clone(), kind: "conflict", id: c.id.clone(), label: c.label.clone(), reason: c.reason.clone(), ours: c.ours.clone(), theirs: c.theirs.clone() });
+            out.push(Entry { file: file.clone(), chapter: chapter.clone(), kind: "conflict", id: c.id.clone(), label: c.label.clone(), reason: c.reason.clone(), ours: c.ours.clone(), theirs: c.theirs.clone() });
         }
         for r in &rec.renumbered {
             out.push(Entry {
                 file: file.clone(),
+                chapter: chapter.clone(),
                 kind: "renumbered",
                 id: r.id.clone(),
                 label: r.label(),

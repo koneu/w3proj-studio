@@ -380,14 +380,20 @@ To let git merge the unpacked map by entry instead of by line, set up the merge 
 `w3proj git-setup MyMap/` (or **Project: Set Up Git Merge** in the app) writes a marked block of `merge=w3proj` lines into
 `.gitattributes` and the driver line `w3proj merge-file %O %A %B %P` into the repository's local config. Object files
 then merge per field, placed units, doodads and regions per creation number, triggers, variables, strings, cameras,
-sounds and map info per entry; different changes on two branches merge without a conflict. A number both branches
+sounds and map info per entry; a GUI trigger per field and its events, conditions and actions per ECA (nested ones in
+their if/then/else or loop block), so two branches inserting or changing different actions of one trigger merge; both
+changing one action differently is a conflict on that action alone ("trigger Foo, action 3"). Different changes on two
+branches merge without a conflict. A number both branches
 added (a unit's creation number, a TRIGSTR id) is renumbered on the merged side and the merge stops so
 `w3proj merge-conflicts MyMap/ --references --stage` can rewrite the references to it (`gg_unit_hfoo_0042`, `TRIGSTR_042`).
 A real conflict (both changed the same entry, one deleted what the other changed, both added the same object id)
 leaves a valid file with this branch's version and lists the entry in `build/merge-conflicts.json`: the Problems view
 shows each with Take Current / Take Incoming, `w3proj merge-conflicts MyMap/ --settle FILE#ID --theirs` does the same;
 when none is left the file goes and the settled files can be staged (Stage Files, `--stage`). Files the driver
-doesn't know (and a file it can't read) are merged as git would.
+doesn't know (and a file it can't read) are merged as git would. In a campaign the block names the campaign's own files
+(campaign info per field, its object data and strings) and each chapter map's (`maps/<chapter>/map/…`), so run the
+set-up again after adding a chapter; a chapter's new numbers come from that chapter, its references follow only in its
+files, and the conflict list (one, the campaign's `build/merge-conflicts.json`) names the chapter.
 
 **New Subterrain…**, **Resize Subterrain…**, **Rename Subterrain…** and **Join Subterrains…** (palette, the
 Subterrains view; `w3proj terrain relayout --rect NAME[=OLD+OLD]:x,y,w,h …`) change the rectangles without changing the

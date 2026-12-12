@@ -47,6 +47,16 @@ test("each entry is a problem at its file, with its fixes", async () => {
     ["error", RENUMBERED.file, `${RENUMBERED.file}#${RENUMBERED.id}`, ["Update References"]],
   ]);
   assert.match(list[0].message, /field ua1p: both sides changed it, differently \(current: ground; incoming: air\)/);
+  assert.doesNotMatch(list[0].message, /chapter/);
+});
+
+test("a campaign chapter's conflict names its chapter and opens the chapter's file", async () => {
+  const file = "maps/One.w3x/map/triggers/Setup/Made_Up.gui.json";
+  const { w3 } = app([{ ...CONFLICT, file, chapter: "One.w3x", id: "ecas/b2", label: "trigger Made Up, action 2" }], { remaining: 0, done: [], sideFile: true });
+  const [p] = await mergeConflictsCheck(w3).run();
+  assert.match(p.message, /^chapter One\.w3x, trigger Made Up, action 2: both sides changed it/);
+  assert.equal(p.location, file);
+  assert.deepEqual(p.reveal, { command: "w3.text.revealLine", args: [file, 1] });
 });
 
 test("Take Incoming settles the entry; the last one offers Stage Files, which adds the settled files", async () => {

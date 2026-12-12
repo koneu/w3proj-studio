@@ -14,7 +14,9 @@
 //! renumbered): in the files the merged branch changed since the merge base (MERGE_HEAD, CHERRY_PICK_HEAD, REBASE_HEAD
 //! or REVERT_HEAD against HEAD) every reference to the old number points at the new one, unless the current branch's
 //! version of that file refers to the old number too (then it can't be told whose object is meant: left as it is and
-//! said).
+//! said). In a campaign, a chapter's renumbered entry's references follow in that chapter's files only
+//! (`maps/<chapter>/…`); the campaign's own in its own files (a chapter's file naming the old string number is said).
+//! The block names the campaign's chapters one by one, so set-up runs again after a chapter was added.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -43,17 +45,52 @@ pub const PATTERNS: &[&str] = &[
     "map/war3map.w3c.json",
     "map/war3map.w3s.json",
     "map/war3map.w3i.json",
+    "map/war3campaign.w3f.json",
     "map/war3map.wts",
     "map/war3campaign.wts",
     "map/triggers/**/*.json",
     "map/triggers/**/order.txt",
 ];
 
-/// The block for `.gitattributes`, [`BEGIN`] to [`END`], each line ending in a line feed.
-pub fn attributes_block() -> String {
+/// A chapter folder's name as a `.gitattributes` pattern: what would be read as a glob or end the pattern (a space, a
+/// quote, a backslash, `*?[]`, a leading `#` or `!`) stands as `?`, which matches it.
+fn pattern_name(name: &str) -> String {
+    name.chars().enumerate().map(|(i, c)| if c.is_whitespace() || c.is_control() || matches!(c, '"' | '\\' | '*' | '?' | '[' | ']') || i == 0 && matches!(c, '#' | '!') { '?' } else { c }).collect()
+}
+
+/// A campaign's chapter maps: the folders under `maps/` that are projects of their own (a `w3proj.toml`), by name;
+/// none for a map. A `maps/` that can't be listed is an error: the block would leave its chapters out.
+pub fn chapters(project: &Path) -> CmdResult<Vec<String>> {
+    let maps = project.join(w3proj::project::MAPS_DIR);
+    let list = match std::fs::read_dir(&maps) {
+        Ok(l) => l,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("{} can't be listed: {e}", maps.display())),
+    };
+    let mut out = Vec::new();
+    for e in list {
+        let e = e.map_err(|e| format!("{} can't be listed: {e}", maps.display()))?;
+        if e.path().join(w3proj::project::MANIFEST).is_file() {
+            out.push(e.file_name().to_string_lossy().into_owned());
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// The block for `.gitattributes`, [`BEGIN`] to [`END`], each line ending in a line feed: the patterns for the
+/// project's own `map/`, and for each chapter map of a campaign (`maps/<chapter>/map/…`).
+pub fn attributes_block(chapters: &[String]) -> String {
     let mut s = format!("{BEGIN}\n# W3Proj Studio merges these files of the unpacked map by entry (`w3proj git-setup`; `--remove` takes this out).\n");
     for p in PATTERNS {
         s.push_str(&format!("{p} merge={NAME}\n"));
+    }
+    for c in chapters {
+        let c = pattern_name(c);
+        s.push_str(&format!("# chapter {c} (set up again after adding a chapter)\n"));
+        for p in PATTERNS {
+            s.push_str(&format!("{}/{c}/{p} merge={NAME}\n", w3proj::project::MAPS_DIR));
+        }
     }
     s.push_str(END);
     s.push('\n');
@@ -160,7 +197,8 @@ pub fn setup(project: &Path, program: &str, remove: bool) -> CmdResult<Setup> {
         let message = if action == "removed" { format!("the merge driver is taken out ({shown}, the repository's config): git merges these files by line again") } else { "the merge driver wasn't set up".into() };
         return Ok(Setup { action, git: true, attributes: shown, driver, message });
     }
-    let block = attributes_block();
+    let chapters = chapters(project)?;
+    let block = attributes_block(&chapters);
     let out = match found {
         Some((s, e)) => format!("{}{block}{}", &text[..s], &text[e..]),
         None if text.is_empty() || text.ends_with('\n') => format!("{text}{block}"),
@@ -177,7 +215,11 @@ pub fn setup(project: &Path, program: &str, remove: bool) -> CmdResult<Setup> {
         git: true,
         attributes: shown,
         driver: driver.clone(),
-        message: format!("git merges the map's data files by entry now ({}): commit .gitattributes so others get it too; each clone runs the set-up once for its own config", PATTERNS.len()),
+        message: format!(
+            "git merges the map's data files by entry now ({} patterns{}): commit .gitattributes so others get it too; each clone runs the set-up once for its own config",
+            PATTERNS.len() * (1 + chapters.len()),
+            if chapters.is_empty() { String::new() } else { format!(", the campaign's and its {} chapter map(s)'; set up again after adding a chapter", chapters.len()) }
+        ),
     })
 }
 
@@ -243,9 +285,17 @@ pub fn follow_references(project: &Path) -> CmdResult<Followed> {
     let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
     for (file, r) in &pending {
         let mut clean = true;
+        // A campaign's chapter numbers its own objects and strings: references follow in its files only.
+        let scope = side::chapter_of(file);
         for c in changed.iter().filter(|c| *c != file) {
             let region = r.kind == RefKind::Region;
             if region && merge::split_map_path(c).map(|(_, _, k)| k) != Some(merge::FileKind::Placed(w3proj::terrain_objects::Kind::Units)) {
+                continue;
+            }
+            let elsewhere = side::chapter_of(c) != scope;
+            // The campaign's own string may be named in a chapter's files too (where the chapter's own string of
+            // that number would be meant as well): looked at, never rewritten. Anything else of another chapter isn't.
+            if elsewhere && !(scope.is_none() && r.kind == RefKind::String) {
                 continue;
             }
             let bytes = match now.get(c) {
@@ -257,6 +307,11 @@ pub fn follow_references(project: &Path) -> CmdResult<Followed> {
             };
             let found = if region { merge::waygates(&bytes, r, false).map_or(0, |(n, _)| n) } else { merge::references(&bytes, r).len() };
             if found == 0 {
+                continue;
+            }
+            if elsewhere {
+                clean = false;
+                out.ambiguous.push(format!("{c}: a chapter's file names string {}, which may be the chapter's own string or the campaign's", r.from));
                 continue;
             }
             let head = git_out(project, &["cat-file", "blob", &format!("HEAD:{prefix}{c}")], true)?.unwrap_or_default();
@@ -312,10 +367,16 @@ mod tests {
 
     #[test]
     fn the_block_is_found_and_replaced() {
-        let text = format!("* -text\n{}tail\n", attributes_block());
+        let text = format!("* -text\n{}tail\n", attributes_block(&[]));
         let (s, e) = block_at(&text).unwrap();
         assert_eq!(&text[..s], "* -text\n");
         assert_eq!(&text[e..], "tail\n");
+        // A campaign's block: its chapters' lines too, a name git would read otherwise as a glob or two words matched.
+        let block = attributes_block(&["One.w3x".into(), "Two [b] w3x".into()]);
+        assert!(block.contains("\nmaps/One.w3x/map/objects/*/*/*.json merge=w3proj\n"), "{block}");
+        assert!(block.contains("\nmaps/Two??b??w3x/map/triggers/**/*.json merge=w3proj\n"), "{block}");
+        assert_eq!(block.lines().filter(|l| l.ends_with("merge=w3proj")).count(), 3 * PATTERNS.len());
+        assert_eq!(pattern_name("#a!*"), "?a!?");
         assert!(block_at("* -text\n").is_none());
         assert_eq!(driver_line("C:\\Program Files\\W3Proj Studio\\w3proj.exe"), "'C:/Program Files/W3Proj Studio/w3proj.exe' merge-file %O %A %B %P");
         assert_eq!(driver_line("/opt/it's/w3proj"), "'/opt/it'\\''s/w3proj' merge-file %O %A %B %P");
@@ -339,6 +400,7 @@ mod tests {
             "map/war3map.w3c.json",
             "map/war3map.w3s.json",
             "map/war3map.w3i.json",
+            "map/war3campaign.w3f.json",
             "map/war3map.wts",
             "map/war3campaign.wts",
             "map/triggers/Setup/Made_Up.gui.json",
