@@ -10,10 +10,9 @@
 
 import type { EditorDocument, EditorInstance, ExtensionContext, W3Api } from "../../extensions/api";
 import { archivePath } from "../../lib/imports";
-import { isLocaleWts, localeTablesOf } from "../../lib/formats/localewts";
 import { projectWithFiles, requireMap, stringRefsInMap } from "../../lib/formats/mapdoc";
 import {
-  exportCsv, filterRows, GAME_LOCALES, importCsv, isLocaleId, localeName, localeOfTable, localeTablePath, markCounts, sortRows,
+  exportCsv, filterRows, GAME_LOCALES, importCsv, isLocaleId, localeName, localeOfTable, localeTablePath, localeTablePaths, markCounts, sortRows,
   translationRows, codeTokens, type CsvImport, type RowFilter, type SortColumn, type TranslationRow,
 } from "../../lib/formats/translations";
 import { readWts, StringTable, wtsCutLines, wtsCutMessage } from "../../lib/formats/wts";
@@ -60,7 +59,7 @@ async function readTables(w3: W3Api, root: string): Promise<TableState[]> {
     try { return { path, locale, base: await readWts(w3.workspace, path) }; } catch (e) { return { path, locale, base: "", error: errorText(e) }; }
   };
   const main: TableState = mainPath ? await read(mainPath, null) : { path: MAIN, locale: null, base: "", absent: true };
-  const locales = await Promise.all(localeTablesOf(MAIN, paths).map((p) => read(p, localeOfTable(p) ?? p)));
+  const locales = await Promise.all(localeTablePaths(paths).map((p) => read(p, localeOfTable(p) ?? p)));
   locales.sort((a, b) => (a.locale ?? "").localeCompare(b.locale ?? ""));
   return [main, ...locales];
 }
@@ -125,7 +124,7 @@ async function addLanguage(w3: W3Api, given: unknown, givenMode: unknown): Promi
   const root = requireMap(w3, "add a language to").root;
   await projectWithFiles(w3, root);
   const paths = w3.workspace.files().map((f) => f.path);
-  const have = new Set(localeTablesOf(MAIN, paths).map((p) => (localeOfTable(p) ?? "").toLowerCase()));
+  const have = new Set(localeTablePaths(paths).map((p) => (localeOfTable(p) ?? "").toLowerCase()));
   let locale: string;
   if (typeof given === "string" && given) {
     if (!isLocaleId(given)) throw new Error(`${given} isn't a locale's name (four letters, such as deDE).`);
@@ -514,7 +513,7 @@ function tableEditor(w3: W3Api, el: HTMLElement, doc: EditorDocument): Promise<E
   const tableSet = (paths: string[]) => paths.map((p) => p.toLowerCase()).sort().join("\n");
   const filesSub = w3.workspace.onDidChange(() => {
     if (closed || !tables.length || w3.workspace.project()?.root !== root) return;
-    const now = tableSet(localeTablesOf(MAIN, w3.workspace.files().map((f) => f.path)));
+    const now = tableSet(localeTablePaths(w3.workspace.files().map((f) => f.path)));
     if (now !== tableSet(locales().map((t) => t.path))) void reread(history.dirty).catch(() => {});
   });
 
@@ -544,9 +543,9 @@ function tableEditor(w3: W3Api, el: HTMLElement, doc: EditorDocument): Promise<E
       },
       // Another editor (or tool) saved a string table: read again in place; with typed texts, they stay on top.
       // A text being typed in a cell stays (and with it the undo steps).
-      reloadFile: async (path: string) => { if (path !== MAIN && !isLocaleWts(path)) return false; await reread(editing !== null); return true; },
+      reloadFile: async (path: string) => { if (path !== MAIN && localeOfTable(path) === null) return false; await reread(editing !== null); return true; },
       mergeOutside: async () => { await reread(true); return true; },
-      watchesPath: (key: string) => key === MAIN || isLocaleWts(key),
+      watchesPath: (key: string) => key === MAIN || localeOfTable(key) !== null,
       viewState: () => ({ filter: filterKey, search, sort: sortKey, desc: descending }),
       focus: () => rootEl.querySelector<HTMLInputElement>("input.tt-search")?.focus({ preventScroll: true }),
       dispose: () => {

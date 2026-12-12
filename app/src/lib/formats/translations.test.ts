@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  codesDiffer, codeTokens, exportCsv, filterRows, importCsv, isLocaleId, localeName, localeOfTable, localeTablePath,
+  codesDiffer, codeTokens, exportCsv, filterRows, importCsv, isLocaleId, localeName, localeOfTable, localeTablePath, localeTablePaths,
   markCounts, parseCsv, sortRows, translationRows,
 } from "./translations";
 
@@ -76,6 +76,12 @@ test("locales: names, paths, ids", () => {
   assert.equal(localeOfTable("map/_Locales/frFR.w3mod/war3map.wts"), "frFR");
   assert.equal(localeOfTable("map\\_locales\\ruRU.w3mod\\war3map.wts"), "ruRU");
   assert.equal(localeOfTable("map/_Locales/frFR.w3mod/war3campaign.wts"), null);
+  // Where unpack escaped the archive name's `/` (Blizzard's maps store theirs so): one file in map/.
+  assert.equal(localeOfTable("map/_Locales%2FthTH.w3mod%2Fwar3map.wts"), "thTH");
+  assert.equal(localeOfTable("map/_locales%2fdede.w3mod%2fwar3map.wts"), "dede");
+  assert.equal(localeOfTable("map/_Locales%2FthTH.w3mod%2Fother.wts"), null);
+  assert.deepEqual(localeTablePaths(["map/war3map.wts", "map/_Locales/deDE.w3mod/war3map.wts", "map/_Locales%2FfrFR.w3mod%2Fwar3map.wts", "map/x.wts"]),
+    ["map/_Locales/deDE.w3mod/war3map.wts", "map/_Locales%2FfrFR.w3mod%2Fwar3map.wts"]);
   assert.equal(localeTablePath("koKR"), "map/_Locales/koKR.w3mod/war3map.wts");
   assert.equal(isLocaleId("deDE"), true);
   assert.equal(isLocaleId("de"), false);

@@ -5,6 +5,7 @@
 // in the map refers to. Plus the CSV a translator edits (number, main text, translation) and what importing one would
 // change. Pure: the editor reads and writes the files, through the same write path as the other editors of war3map.wts.
 
+import { toArchiveName } from "./archivepath";
 import { StringTable, wtsCutLines } from "./wts";
 
 /** The languages the game knows, by the locale folder's name (`_Locales\deDE.w3mod`), with the name the game gives
@@ -21,19 +22,26 @@ export const GAME_LOCALES: readonly { id: string; name: string }[] = [
   { id: "plPL", name: "Polski" },
   { id: "ptBR", name: "Português (BR)" },
   { id: "ruRU", name: "Русский" },
+  { id: "thTH", name: "ไทย" },
   { id: "zhCN", name: "简体中文" },
   { id: "zhTW", name: "繁體中文" },
 ];
+
+/** The language tables a map holds (`paths`: the project's files), in either form localeOfTable reads. */
+export const localeTablePaths = (paths: Iterable<string>): string[] => [...paths].filter((p) => localeOfTable(p) !== null);
 
 /** The game's name for a locale folder's name (any case), or null for one it doesn't know. */
 export function localeName(locale: string): string | null {
   return GAME_LOCALES.find((l) => l.id.toLowerCase() === locale.toLowerCase())?.name ?? null;
 }
 
-/** The locale of a language's table path (`map/_Locales/deDE.w3mod/war3map.wts` → "deDE", either slash); null for
- *  another path. */
+/** The locale of a language's table by its project path (`map/_Locales/deDE.w3mod/war3map.wts` → "deDE", either
+ *  slash), also where unpack escaped the archive name's `/` into one file (`map/_Locales%2FdeDE.w3mod%2Fwar3map.wts`:
+ *  Blizzard's maps store their tables so); null for another path. */
 export function localeOfTable(path: string): string | null {
-  return /^map\/_locales\/([^/]+)\.w3mod\/war3map\.wts$/i.exec(path.replace(/\\/g, "/"))?.[1] ?? null;
+  const p = path.replace(/\\/g, "/");
+  if (!/^map\//i.test(p)) return null;
+  return /^_locales\/([^/]+)\.w3mod\/war3map\.wts$/i.exec(toArchiveName(p.slice(4)).replace(/\\/g, "/"))?.[1] ?? null;
 }
 
 /** Where a new language's table goes in the project: the archive name `_Locales\<locale>.w3mod\war3map.wts`, as the
