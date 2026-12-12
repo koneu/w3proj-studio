@@ -677,6 +677,13 @@ async function commandCard(page, found) {
   const fail = (what) => found.push(`command card: ${what}`);
   const k = await heightKit(page, "CommandCard");
   try {
+    // A map with no ability or upgrade file of its own (the new map): the game's objects still give their buttons.
+    for (const [id, button] of [["hfoo", "ability:Adef"], ["hbar", "upgrade:Rhde"]]) {
+      await page.evaluate(`void w3.commands.execute("w3.objectEditor.open", "w3u", ${lit(id)})`);
+      if (!(await soon(() => page.evaluate(`!!document.querySelector('.obj-card-btn[data-button=${JSON.stringify(button)}]')`), 30000)))
+        fail(`${id}'s card on a map without ability and upgrade files has no ${button}: ${lit(await page.evaluate(`[...document.querySelectorAll(".obj-card-btn")].map((b) => b.dataset.button)`))}`);
+    }
+    await page.evaluate(`w3.editors.closeAll()`);
     const make = async (name) => {
       const id = JSON.parse(await k.tool("create_object", { kind: "abilities", base: "AHhb" })).id;
       await k.tool("set_object_fields", { kind: "abilities", id, changes: [{ field: "anam", value: name }, { field: "abpx", value: 1 }, { field: "abpy", value: 1 }, { field: "ahky", value: "Q" }, { field: "atp1", level: 1, value: `|cffFF0303${name}|r (Q)` }] });

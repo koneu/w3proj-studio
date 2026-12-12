@@ -66,7 +66,9 @@ export function tooltipRefs(st: EditorState) {
     if (saved.has(kind)) return saved.get(kind) ?? undefined;
     ask(`saved:${kind}`, async () => {
       const s = await st.objects.savedObjects(kind);
-      saved.set(kind, s ? { custom: (s.custom ?? []) as Obj[], original: (s.original ?? []) as Obj[] } : null);
+      // A map without the kind's file changes nothing of the game's objects: empty, not unknown (a file that can't be
+      // read throws and stays unknown).
+      saved.set(kind, { custom: (s?.custom ?? []) as Obj[], original: (s?.original ?? []) as Obj[] });
     });
     return undefined;
   };
