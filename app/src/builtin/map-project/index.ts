@@ -33,6 +33,9 @@ interface UnpackReport {
   /** `.mdl` files the sync left as the project had them: only the `// MDLFile version` / `// Exported on`
    *  header lines differed (from the project root). */
   kept_mdl?: string[];
+  /** The map file recorded for replays (w3proj.toml [[replay.maps]]), or why it couldn't be. */
+  source?: { file?: string; sha1?: string };
+  source_error?: string;
 }
 
 interface PackReport {
@@ -121,6 +124,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     for (const f of r.strays ?? []) out.append(`  kept (a "\\" in the name, not deleted): ${f}`);
     for (const f of r.kept_classic ?? []) out.append(`  kept the project's Classic file (the map had its _HD.w3mod version's bytes in its place): ${f}`);
     for (const f of r.kept_mdl ?? []) out.append(`  kept the project's .mdl file (only its export header changed): ${f}`);
+    if (r.source) out.append(`  recorded ${r.source.file ?? "the map file"} (SHA-1 ${r.source.sha1 ?? "?"}) in w3proj.toml: its replays count as this map's`);
+    if (r.source_error) out.append(`  the map file was not recorded for replays: ${r.source_error}`);
   };
 
   /** Unpacks, asking before writing an incomplete (protected) map, and with `askDeletes` before deleting files of the
@@ -130,7 +135,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
   const unpack = async (map: string, dir: string, title: string, askDeletes = false, stale = () => false, overwriteMdlHeaders = false, replace?: FilesReplace): Promise<UnpackReport | null> => {
     let allowIncomplete = false, refuseDeletes = askDeletes;
     const write = () => w3.window.withProgress(title, () => w3.backend.invoke<UnpackReport>("project_unpack", {
-      map, dir, allowIncomplete, refuseDeletes, overwriteMdlHeaders, install: w3.settings.get<string>("game.installDir"),
+      // recordSource: the map file's identity goes into w3proj.toml [[replay.maps]], so its replays count as this map's.
+      map, dir, allowIncomplete, refuseDeletes, overwriteMdlHeaders, recordSource: true, install: w3.settings.get<string>("game.installDir"),
     }));
     for (;;) {
       try {

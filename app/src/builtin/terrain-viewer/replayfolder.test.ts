@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { foldReplays, mapIdentity, median, mergedOrders, readFolder, summaryText, EXPANSION_RADIUS, type FolderMap, type FolderRead, type FolderReplay, type Skipped } from "./replayfolder";
-import { mapMatch, mapNameMd5, type ReplayData, type ReplayOrder } from "./replaydata";
+import { changedSince, foldReplays, mapIdentity, median, mergedOrders, readFolder, rememberedEntry, summaryText, EXPANSION_RADIUS, type FolderMap, type FolderRead, type FolderReplay, type Skipped } from "./replayfolder";
+import { mapMatch, mapNameMd5, recordedMatch, type RecordedMap, type ReplayData, type ReplayOrder } from "./replaydata";
 
 const build = (timeMs: number, player: number, unit: string, x: number, y: number): ReplayOrder =>
   ({ timeMs, player, kind: "build", orderId: 0, unit, x, y, onObject: false, selection: 0 });
@@ -166,15 +166,15 @@ test("readFolder counts by hash, groups the other map names, and counts a group 
 test("mapIdentity hashes the release output and the test copy; a missing file is passed over, an unreadable one said", async () => {
   const asked: unknown[] = [];
   const invoke = async (cmd: string, args: Record<string, unknown>) => {
-    asked.push([cmd, args.paths]);
-    return [{ path: "/p/build/Tide.w3x", md5: MD5, sha1: SHA1 }, { path: "/p/build/test/Tide.w3x", error: "permission denied" }];
+    asked.push([cmd, args.paths ?? args.root]);
+    return cmd === "replay_map_sources" ? { maps: [], problems: [] } : [{ path: "/p/build/Tide.w3x", md5: MD5, sha1: SHA1 }, { path: "/p/build/test/Tide.w3x", error: "permission denied" }];
   };
   const { identity, hashed } = await mapIdentity(invoke, "/p", "/p/build/Tide.w3x");
-  assert.deepEqual(asked, [["replay_map_hashes", ["/p/build/Tide.w3x", "/p/build/test/Tide.w3x"]]]);
-  assert.deepEqual(identity, { name: "/p/build/Tide.w3x", md5: [MD5], sha1: [SHA1] });
+  assert.deepEqual(asked, [["replay_map_hashes", ["/p/build/Tide.w3x", "/p/build/test/Tide.w3x"]], ["replay_map_sources", "/p"]]);
+  assert.deepEqual(identity, { name: "/p/build/Tide.w3x", md5: [MD5], sha1: [SHA1], names: [] });
   const r = foldReplays(read([]), MAP, "m", { hashed });
   assert.ok(r.notes.some((n) => n.includes("/p/build/test/Tide.w3x") && n.includes("permission denied")), r.notes.join("\n"));
-  const missing = await mapIdentity(async () => [{ path: "/p/build/Tide.w3x", missing: true }, { path: "/p/build/test/Tide.w3x", missing: true }], "/p", "/p/build/Tide.w3x");
+  const missing = await mapIdentity(async (cmd) => cmd === "replay_map_sources" ? {} : [{ path: "/p/build/Tide.w3x", missing: true }, { path: "/p/build/test/Tide.w3x", missing: true }], "/p", "/p/build/Tide.w3x");
   assert.deepEqual([missing.identity.md5, foldReplays(read([]), MAP, "m", { hashed: missing.hashed }).notes.some((n) => n.includes("couldn't be hashed"))], [[], false]);
 });
 
@@ -184,4 +184,85 @@ test("the heat map's replay holds every read replay's orders", () => {
   assert.deepEqual(merged.orders.map((o) => [o.x, o.y]), [[1, 2], [3, 4], [5, 6]]);
   assert.equal(merged.lengthMs, 600_000);
   assert.equal(mergedOrders(read([])).orders.length, 0);
+});
+
+// The map identities a project records (w3proj.toml [[replay.maps]]): the import source's SHA-1 and MD5, a file added,
+// a group's name or MD5 remembered. Made up: the hashes are of no real map.
+const SRC_SHA1 = "5".repeat(40), SRC_MD5 = "6".repeat(32), KEPT_MD5 = "7".repeat(32);
+const RECORDED: RecordedMap[] = [
+  { from: "import", file: "Tide Original.w3x", size: 10, sha1: SRC_SHA1, md5: SRC_MD5, date: "2026-12-01T10:00:00Z", map_digest: "then" },
+  { from: "remembered", name: "tide-old", date: "2026-12-02T10:00:00Z", map_digest: "then" },
+  { from: "remembered", md5: KEPT_MD5 },
+];
+/** The backend's answers: the project's own packed map (MD5/SHA1 above), the recorded identities, the map digest now. */
+function backend(files: Record<string, unknown>, o: { recorded?: RecordedMap[] | Error; digest?: string | null } = {}) {
+  const asked: string[] = [];
+  const invoke = async (cmd: string, args: Record<string, unknown>) => {
+    asked.push(cmd);
+    if (cmd === "replay_map_hashes") return [{ path: "/p/build/Tide.w3x", md5: MD5, sha1: SHA1 }, { path: "/p/build/test/Tide.w3x", missing: true }];
+    if (cmd === "replay_map_sources") { if (o.recorded instanceof Error) throw o.recorded; return { maps: o.recorded ?? RECORDED, problems: [] }; }
+    if (cmd === "replay_map_digest") return o.digest === undefined ? "now" : o.digest;
+    return cmd === "replay_folder_list" ? Object.keys(files) : files[String(args.path).split("/").pop()!];
+  };
+  return { invoke, asked };
+}
+const RECORDED_FILES: Record<string, unknown> = {
+  "own.nwg": { replay: nwg() },
+  "src.w3g": { replay: { ...replay("maps\\Download\\Tide Original.w3x", []), mapSha1: SRC_SHA1.toUpperCase() } },
+  "src.nwg": { replay: nwg(SRC_MD5) },
+  "old.w3g": { replay: replay("Maps/W3C/Tide-Old.w3x", []) },
+  "kept.nwg": { replay: nwg(KEPT_MD5) },
+  "other.w3g": { replay: replay("Maps/Elsewhere.w3x", []) },
+};
+
+test("replays match by each kind of recorded identity: the import source's SHA-1 and MD5, a remembered name and MD5", async () => {
+  const { invoke } = backend(RECORDED_FILES);
+  const { identity, own, recorded } = await mapIdentity(invoke, "/p", "/p/build/Tide.w3x");
+  assert.deepEqual(own, { name: "/p/build/Tide.w3x", md5: [MD5], sha1: [SHA1] }, "own: the packed files alone");
+  assert.deepEqual([identity.md5, identity.sha1, identity.names], [[MD5, SRC_MD5, KEPT_MD5], [SHA1, SRC_SHA1], ["tide-old"]]);
+  const got = await readFolder(invoke, "/r", identity);
+  assert.deepEqual(got.replays.map((r) => [r.file, r.by]), [["own.nwg", "md5"], ["src.w3g", "sha1"], ["src.nwg", "md5"], ["old.w3g", "name"], ["kept.nwg", "md5"]]);
+  assert.deepEqual(got.skipped.map((s) => s.file), ["other.w3g"]);
+  assert.equal(recordedMatch((RECORDED_FILES["src.w3g"] as { replay: ReplayData }).replay, recorded.maps)?.from, "import");
+  // Control: without the recorded identities only the project's own packed map's replay goes in.
+  assert.deepEqual((await readFolder(invoke, "/r", own)).replays.map((r) => r.file), ["own.nwg"]);
+  // An identity removed no longer counts its replays.
+  const fewer = await mapIdentity(backend(RECORDED_FILES, { recorded: RECORDED.slice(0, 2) }).invoke, "/p", "/p/build/Tide.w3x");
+  assert.deepEqual((await readFolder(invoke, "/r", fewer.identity)).skipped.map((s) => s.file), ["kept.nwg", "other.w3g"]);
+});
+
+test("a group is remembered by its MD5 when its name is one, else by its name, and then counts without the button", async () => {
+  assert.deepEqual(rememberedEntry("A".repeat(32)), { md5: "a".repeat(32) });
+  assert.deepEqual(rememberedEntry("Elsewhere.w3x"), { name: "elsewhere" });
+  const { invoke } = backend(RECORDED_FILES, { recorded: [{ from: "remembered", ...rememberedEntry("elsewhere") }] });
+  const { identity } = await mapIdentity(invoke, "/p", "/p/build/Tide.w3x");
+  assert.deepEqual((await readFolder(invoke, "/r", identity)).replays.find((r) => r.file === "other.w3g")?.by, "name");
+});
+
+test("a manifest whose identities can't be read is said, not taken as none", async () => {
+  const { invoke } = backend(RECORDED_FILES, { recorded: new Error("w3proj.toml: expected a value") });
+  const { identity, recorded } = await mapIdentity(invoke, "/p", "/p/build/Tide.w3x");
+  assert.deepEqual(identity.sha1, [SHA1]);
+  const r = foldReplays(await readFolder(invoke, "/r", identity), MAP, "/p/build/Tide.w3x", { recorded });
+  assert.ok(r.notes.some((n) => n.includes("couldn't be read") && n.includes("expected a value")), r.notes.join("\n"));
+});
+
+test("replays that went in through a recorded identity of a map changed since get one line; the digest is asked only then", async () => {
+  const { invoke, asked } = backend(RECORDED_FILES);
+  const { identity, own, recorded } = await mapIdentity(invoke, "/p", "/p/build/Tide.w3x");
+  const got = await readFolder(invoke, "/r", identity);
+  const line = await changedSince(invoke, "/p", got, own, recorded.maps);
+  assert.equal(line, "3 replays went in through a map recorded for this project (Tide Original.w3x, recorded 2026-12-01; tide-old, recorded 2026-12-02), and the project's map has changed since: their orders may point at places that moved.");
+  assert.equal(foldReplays(got, MAP, "m", { recorded, changed: line }).changed, line);
+  // Through the import source alone: said so.
+  const src = { ...got, replays: got.replays.filter((r) => r.file.startsWith("src")) };
+  assert.match((await changedSince(invoke, "/p", src, own, recorded.maps))!, /^2 replays went in through the map file this project was imported from \(Tide Original\.w3x, recorded 2026-12-01\)/);
+  // Control: the map as it was then: no line.
+  assert.equal(await changedSince(backend(RECORDED_FILES, { digest: "then" }).invoke, "/p", got, own, recorded.maps), undefined);
+  // Only the project's own packed map's replay (and an entry with no digest): the digest isn't asked.
+  asked.length = 0;
+  const ownOnly = { ...got, replays: got.replays.filter((r) => r.file === "own.nwg" || r.file === "kept.nwg") };
+  assert.equal(await changedSince(invoke, "/p", ownOnly, own, recorded.maps), undefined);
+  assert.deepEqual(asked, []);
+  assert.equal(foldReplays(ownOnly, MAP, "m", { recorded }).changed, undefined);
 });

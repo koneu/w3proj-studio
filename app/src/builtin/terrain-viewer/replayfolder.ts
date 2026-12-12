@@ -9,7 +9,7 @@ import type { W3Api } from "../../extensions/api";
 import type { BackendCommand } from "../../extensions/backendcommands";
 import { joinPath, testCopyPath } from "../../lib/paths";
 import { loadPlacedFile } from "./placement";
-import { clock, mapKey, mapMatch, type MapIdentity, type MapMatch, type ReplayData, type ReplayOrder } from "./replaydata";
+import { clock, mapKey, mapMatch, recordedMatch, type MapIdentity, type MapMatch, type RecordedMap, type ReplayData, type ReplayOrder } from "./replaydata";
 import { MAIN_RANGE } from "./fairness";
 
 /** A town hall's order counts as taking a mine when its point lies within this (world units) of the mine. A town hall
@@ -109,6 +109,10 @@ export interface FolderReport {
   otherMaps: OtherMap[];
   /** The project's map files whose hashes were compared (none when hashing wasn't asked). */
   hashed: HashedFile[];
+  /** The map identities the project records (w3proj.toml [[replay.maps]]) that replays were matched by too. */
+  recorded: RecordedMap[];
+  /** Replays went in through a recorded identity although the project's map has changed since (changedSince). */
+  changed?: string;
   /** Files in the folder. */
   files: number;
   skipped: Skipped[];
@@ -166,7 +170,7 @@ function builds(r: ReplayData): { o: ReplayOrder; slot: number }[] {
  * replay is the one whose slot is the start's player number (a map whose slots are in another order than its players
  * is read wrongly: the report says so in its notes).
  */
-export function foldReplays(read: FolderRead, map: FolderMap, mapName: string, o: { radius?: number; openingCount?: number; townHalls?: readonly string[]; hashed?: HashedFile[] } & CountOptions = {}): FolderReport {
+export function foldReplays(read: FolderRead, map: FolderMap, mapName: string, o: { radius?: number; openingCount?: number; townHalls?: readonly string[]; hashed?: HashedFile[]; recorded?: Recorded; changed?: string } & CountOptions = {}): FolderReport {
   const radius = o.radius ?? EXPANSION_RADIUS, openingCount = o.openingCount ?? OPENING_COUNT, halls = new Set(o.townHalls ?? TOWN_HALLS);
   const skippedCount: Record<SkipKind, number> = { "other map": 0, unreadable: 0, "older version": 0 };
   for (const s of read.skipped) skippedCount[s.kind]++;
@@ -215,24 +219,78 @@ export function foldReplays(read: FolderRead, map: FolderMap, mapName: string, o
   else if (!expansionMines.length) notes.push("Every gold mine of this map is a start's own: there is no expansion to time.");
   const hashed = o.hashed ?? [];
   for (const h of hashed) if (h.error) notes.push(`The map file ${h.path} is there but couldn't be hashed (${h.error}): replays that name it by its hash aren't recognised.`);
+  if (o.recorded?.error) notes.push(`The maps this project records (w3proj.toml [[replay.maps]]) couldn't be read (${o.recorded.error}): replays of its import source aren't recognised.`);
+  for (const p of o.recorded?.problems ?? []) notes.push(`w3proj.toml: ${p}; that entry was passed over.`);
   const others = otherMaps(read.skipped);
-  if (others.length) notes.push("Replays of another map name (a NetEase replay names the map file by its MD5) are counted when a packed map of this project (its release output or test copy) is the very file they were played on; otherwise a group can be counted as this map by hand.");
+  if (others.length) notes.push("Replays of another map name (a NetEase replay names the map file by its MD5) are counted when a packed map of this project (its release output or test copy) or a map file it records (the one it was imported from, those added with Replay: This Project Is Also Map…) is the very file they were played on; otherwise a group can be counted as this map by hand, and remembered.");
   const byHash = read.replays.filter((r) => r.by === "md5" || r.by === "sha1").length, byRequest = read.replays.filter((r) => r.by === "counted").length;
   return {
     replays: read.replays.length, byHash, byRequest, counted: [...new Set((o.countMaps ?? []).map(mapKey).filter(Boolean))], anyMap: !!o.anyMap, otherMaps: others, hashed,
+    recorded: o.recorded?.maps ?? [], ...(o.changed ? { changed: o.changed } : {}),
     files: read.total, skipped: read.skipped, skippedCount, cancelled: read.cancelled, radius, openingCount, townHalls: [...halls], expansions, starts, notes,
     summary: summaryText(read, read.replays.length, skippedCount, mapName, { byHash, byRequest }),
   };
 }
 
-/** The open project's map as replays are matched to it: its name and the hashes of its packed map files that are there
- *  (the release output and Test Map's test copy; the project records no map it was imported from). A file not there
- *  is passed over; one there but unreadable is in `hashed` with its error (the report says it). */
-export async function mapIdentity(invoke: Invoke, root: string, defaultOutput: string): Promise<{ identity: MapIdentity; hashed: HashedFile[] }> {
+/** What the project records of the maps it is known as (replay_map_sources): the identities, the entries passed over,
+ *  and why none could be read when the manifest can't be (said, never taken as "none recorded"). */
+export interface Recorded { maps: RecordedMap[]; problems: string[]; error?: string }
+
+/** The project's recorded map identities (w3proj.toml [[replay.maps]]). */
+export async function recordedMaps(invoke: Invoke, root: string): Promise<Recorded> {
+  try {
+    const got = (await invoke("replay_map_sources", { root })) as { maps?: RecordedMap[]; problems?: string[] };
+    return { maps: got.maps ?? [], problems: got.problems ?? [] };
+  } catch (e) {
+    return { maps: [], problems: [], error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+/** The open project's map as replays are matched to it: its name, the hashes of its packed map files that are there
+ *  (the release output and Test Map's test copy), and the identities it records (`recorded`: the map file it was
+ *  imported from, files and names the person added). `own` is the first two alone. A file not there is passed over;
+ *  one there but unreadable is in `hashed` with its error (the report says it). */
+export async function mapIdentity(invoke: Invoke, root: string, defaultOutput: string): Promise<{ identity: MapIdentity; own: MapIdentity; hashed: HashedFile[]; recorded: Recorded }> {
   const paths = [defaultOutput, testCopyPath(root, defaultOutput)];
-  const hashed = (await invoke("replay_map_hashes", { paths })) as HashedFile[];
+  const [hashed, recorded] = await Promise.all([invoke("replay_map_hashes", { paths }) as Promise<HashedFile[]>, recordedMaps(invoke, root)]);
   const there = hashed.filter((h) => h.md5 && h.sha1);
-  return { identity: { name: defaultOutput, md5: there.map((h) => h.md5!), sha1: there.map((h) => h.sha1!) }, hashed };
+  const own: MapIdentity = { name: defaultOutput, md5: there.map((h) => h.md5!), sha1: there.map((h) => h.sha1!) };
+  const r = recorded.maps;
+  const identity: MapIdentity = {
+    name: defaultOutput,
+    md5: [...own.md5, ...r.flatMap((m) => (m.md5 ? [m.md5] : []))],
+    sha1: [...own.sha1, ...r.flatMap((m) => (m.sha1 ? [m.sha1] : []))],
+    names: r.flatMap((m) => (m.name ? [m.name] : [])),
+  };
+  return { identity, own, hashed, recorded };
+}
+
+/** The identity to remember for a group of the folder report (its name as the report prints it): the MD5 when the
+ *  name is one (a NetEase replay's map path), else the name. */
+export function rememberedEntry(group: string): Pick<RecordedMap, "name" | "md5"> {
+  const key = mapKey(group);
+  return /^[0-9a-f]{32}$/.test(key) ? { md5: key } : { name: key };
+}
+
+/** How a recorded identity is named in a sentence: its file (and date), else its name or hash. */
+export function recordedLabel(m: RecordedMap): string {
+  const what = m.file ?? m.name ?? (m.md5 ? `the map of MD5 ${m.md5}` : m.sha1 ? `the map of SHA-1 ${m.sha1}` : "a map");
+  return m.date ? `${what}, recorded ${m.date.slice(0, 10)}` : what;
+}
+
+/** The legend's and the CLI's line when replays went in through a recorded identity although the project's map has
+ *  changed since it was recorded (its map/ folder's digest then and now differ): their orders may point at places
+ *  that moved. Undefined when none did; the digest is asked only then. */
+export async function changedSince(invoke: Invoke, root: string, read: FolderRead, own: MapIdentity, recorded: readonly RecordedMap[]): Promise<string | undefined> {
+  const through = read.replays.flatMap((r) => (r.by !== "counted" && !mapMatch(r.data, own) ? [recordedMatch(r.data, recorded)] : [])).filter((m): m is RecordedMap => !!m?.map_digest);
+  if (!through.length) return undefined;
+  const now = (await invoke("replay_map_digest", { root })) as string | null;
+  const stale = through.filter((m) => m.map_digest !== now);
+  if (!stale.length) return undefined;
+  const which = [...new Set(stale)];
+  const imported = which.every((m) => m.from === "import");
+  const names = which.map(recordedLabel).join("; ");
+  return `${plural(stale.length, "replay")} went in through ${imported ? "the map file this project was imported from" : "a map recorded for this project"} (${names}), and the project's map has changed since: their orders may point at places that moved.`;
 }
 
 /** All orders of the read replays as one replay for the heat map (players by slot are kept apart only by the id 0). */
@@ -263,9 +321,11 @@ export async function folderReport(w3: W3Api, folder: string, opts: { progress?:
   if (!project) throw new Error("Open or import a project first.");
   const same = () => w3.workspace.project()?.root === project.root;
   const invoke: Invoke = (c, a) => w3.backend.invoke(c as BackendCommand, a);
-  const { identity, hashed } = await mapIdentity(invoke, project.root, project.default_output);
+  const { identity, own, hashed, recorded } = await mapIdentity(invoke, project.root, project.default_output);
   if (!same()) throw new Error("The project changed meanwhile; the replays were not counted.");
   const [facts, read] = await Promise.all([mapFactsOf(w3), readFolder(invoke, folder, identity, opts)]);
   if (!same()) throw new Error("The project changed meanwhile; the replays were not counted.");
-  return { read, report: foldReplays(read, facts, project.default_output, { hashed, countMaps: opts.countMaps, anyMap: opts.anyMap }) };
+  const changed = await changedSince(invoke, project.root, read, own, recorded.maps);
+  if (!same()) throw new Error("The project changed meanwhile; the replays were not counted.");
+  return { read, report: foldReplays(read, facts, project.default_output, { hashed, recorded, changed, countMaps: opts.countMaps, anyMap: opts.anyMap }) };
 }
