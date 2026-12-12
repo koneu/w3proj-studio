@@ -263,8 +263,8 @@ export function registerObjectTools(w3: W3Api, ctx: ExtensionContext, deps: Obje
       }
       if (w3.workspace.project()?.root !== root) return `Removed ${String(id)}. Another project was opened since, so what still names it wasn't looked at.`;
       const uses = describeUses(String(id), found);
-      const chapters = prefix === "war3campaign" ? " Its chapter maps' own scripts and placed objects weren't looked at: open each to check." : "";
-      return `Removed ${String(id)}.${uses ? ` ${uses}` : " Nothing in the project names it."}${chapters} list_problems shows what's left.`;
+      // In a campaign project the search looks into its chapter maps kept unpacked under maps/ (a packed one is said).
+      return `Removed ${String(id)}.${uses ? ` ${uses}` : " Nothing in the project names it."} list_problems shows what's left.`;
     }),
   );
 }

@@ -56,6 +56,8 @@ function fixture(): UsageSources {
       { id: "Hpal", position: [0, 0, 0], skinId: "h001", inventory: [{ id: "h001" }], abilities: [{ id: "h001" }], itemSets: [[{ id: "h001", chance: 50 }]], randomUnits: [{ id: "h001" }] },
     ],
     doodads: [{ id: "LTlt", position: [5, 6, 0], itemSets: [[{ id: "h001", chance: 100 }]] }],
+    // Special doodads of the type (made up: a unit id stands in for a cliff doodad's here).
+    specials: [{ id: "h001", x: 3, y: 2 }, { id: "YTlc", x: 4, y: 2 }],
     itemTables,
     mapInfo: { techs: [{ players: 1, id: "h001" }], upgrades: [{ players: 1, id: "h001", level: 0, availability: 2 }], unitTables: [{ number: 0, name: "G", positions: [0], lines: [{ chance: 100, ids: ["h001", "hfoo"] }] }], itemTables },
     nameOf: (id) => id,

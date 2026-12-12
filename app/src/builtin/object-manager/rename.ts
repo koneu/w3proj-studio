@@ -2,12 +2,15 @@
 // every reference following, in every file at once, as one undoable edit (the MCP edit log, as Adjust Map String IDs).
 //
 // The references are the search's (lib/usages.ts REF_KINDS) over the project's files as saved: object data (and their
-// Skin halves), placed units and doodads, the map info, the trigger folders, the script files. Their JSON is changed in
-// place (lib/formats/jsonsplice: only the changed strings are written; everything else stays byte for byte), the
-// triggers through the backend's own trigger writer (only changed files). Nothing is written while an editor has
-// unsaved changes (the edit log refuses, naming them), a file kept raw or outside map/ that would need a change refuses
-// the whole rename (naming it), and what only mentions the subject as text (a string, a comment, a tooltip, a file no
-// kind reads) stays as it is and is listed as not changed. A preview in the Usages view comes first.
+// Skin halves), placed units, doodads and special doodads, the map info, the trigger folders, the script files. Their
+// JSON is changed in place (lib/formats/jsonsplice: only the changed strings are written; everything else stays byte for
+// byte), the triggers through the backend's own trigger writer (only changed files). In a campaign project the campaign's
+// own object data and every chapter map kept unpacked under maps/<dir>/ are read and changed the same way, all in the one
+// edit. Nothing is written while an editor has unsaved changes (the command asks to save exactly those first; the edit
+// log refuses otherwise), a file kept raw, a script outside map/ or a packed chapter map that would need a change (or
+// can't be looked into) refuses the whole rename and the preview lists exactly those files, and what only mentions the
+// subject as text (a string, a comment, a tooltip, a file no kind reads) stays as it is and is listed as not changed. A
+// preview in the Usages view comes first.
 
 import type { Disposable, W3Api } from "../../extensions/api";
 import { MCP_EDITS_SERVICE, OBJECTS_SERVICE, type McpEditsService, type ObjectsService } from "../../extensions/services";
@@ -18,13 +21,14 @@ import { requireMap } from "../../lib/formats/mapdoc";
 import { findCampaign, readCampaignObjects } from "../../lib/objects/campaign";
 import { typeHoldsIds } from "../../lib/objects/idfields";
 import { loadKind } from "../../lib/objects/metadata";
-import { objectIdProblem, renameInSources, variableNameProblem, type IdOwner } from "../../lib/rename";
+import { joinPath } from "../../lib/paths";
+import { objectIdProblem, renameInSources, renameObjectDefinition, variableNameProblem, type IdOwner } from "../../lib/rename";
 import { scriptHash, SCRIPT_STAMP } from "../../lib/script/guard";
 import { terrainPath } from "../../lib/terrain/w3etext";
-import { isTriggerLayoutPath, readTriggerFiles, TRIGGERS_DIR, TRIGGERS_ROOT, wtgPath, WTG_RAW, WCT_RAW } from "../../lib/triggers/project";
+import { isTriggerLayoutPath, readTriggerFiles, TRIGGERS_DIR, TRIGGERS_ROOT, wtgPath, WTG_RAW, WCT_RAW, type ProjectTriggers, type TriggersPlan } from "../../lib/triggers/project";
 import { parseTriggerData } from "../../lib/triggers/triggerdata";
 import type { CustomTextFile, TriggerFile } from "../../lib/triggers/wtg";
-import { textMentions, type RenameSubject, type Usage, type UsageSources } from "../../lib/usages";
+import { findUsages, inSubproject, rewriteUsages, textMentions, type RenameSubject, type Usage, type UsageSources } from "../../lib/usages";
 
 /** The object kinds: their files and the label of one object. */
 export const OBJECT_KINDS: readonly [ext: string, label: string][] = [
@@ -40,8 +44,12 @@ export interface RenameEnv {
 }
 
 /** A map file as JSON: its project form, changed in place, or a raw file read through its codec (never written).
- *  `was`: the text as read (the project form's file, or the raw file's decoded JSON). */
-interface Doc { path: string; json: unknown; splice: SpliceDoc | null; was: string }
+ *  `path`: the project path; `rel`: the path in its map project (Scope). `was`: the text as read (the project form's
+ *  file, or the raw file's decoded JSON). */
+interface Doc { path: string; rel: string; json: unknown; splice: SpliceDoc | null; was: string }
+
+/** A file that keeps the rename from being done, and why: kept raw, outside map/, a packed chapter map. */
+export interface Blocker { path: string; why: string }
 
 /** What a rename would do: the references (by kind, for the preview), what it leaves, the files it writes; or why it
  *  can't be done. `key` tells whether the files are still as the preview read them. */
@@ -55,38 +63,65 @@ export interface RenamePlan {
   key: string;
 }
 
+/** A rename refused for files it can't change or look into (Blocker): the preview still shows what it would change,
+ *  and these files. */
+export class RenameBlocked extends Error {
+  constructor(message: string, readonly title: string, readonly usages: Usage[], readonly left: Usage[], readonly blockers: Blocker[]) { super(message); }
+}
+
 const SCRIPT = /\.(j|lua)$/i;
 /** Text files whose mentions of the subject are listed as left (no kind reads them as references). */
 const TEXT_FILE = /\.(txt|slk|ai|ini|fdf|json|wts|md|toml|j|lua)$/i;
+/** A campaign's chapter map kept packed in its map/ folder (the Campaign Editor's mapPlace). */
+const PACKED_CHAPTER = /^map\/[^/]+\.w3[mx]$/i;
 const lower = (p: string) => p.replace(/\\/g, "/").toLowerCase();
 
-/** Reads the map's referencing files (through `read`, the edit log's reader inside the edit) and renames the subject in
- *  them: the plan. Throws, naming the reason, when it can't be done (nothing written then). */
-export async function planRename(w3: W3Api, read: (path: string) => Promise<string | null>, subject: RenameSubject, to: string, env: RenameEnv): Promise<RenamePlan> {
-  const root = requireMap(w3, "rename in").root;
-  await w3.workspace.filesReady();
-  const files = w3.workspace.files().map((f) => f.path);
-  const listed = (p: string) => files.find((f) => lower(f) === lower(p));
-  const stillHere = () => { if (w3.workspace.project()?.root !== root) throw new Error("Not changed: another project was opened meanwhile."); };
-  if (files.some((f) => /^map\/war3campaign\.w3f(\.json)?$/i.test(f))) throw new Error("This is a campaign project: change ids and variables in its chapter maps.");
+/** One map project a rename reads and writes: the open project (base ""), or a campaign's chapter map kept unpacked as
+ *  a project of its own under maps/<dir>/ (base "maps/<dir>/"). `files`: its files, relative to it; `root`: its folder
+ *  on disk; `prefix`: what its object data files are called (a campaign's own: war3campaign). */
+interface Scope { base: string; dir: string | null; root: string; prefix: "war3map" | "war3campaign"; files: string[] }
 
+/** What a rename read of one map project, and the sources the reference kinds work on (changed in place). */
+interface ScopeRead {
+  scope: Scope;
+  docs: Doc[];
+  sources: UsageSources;
+  layout: ProjectTriggers | null;
+  wtg: string | null;
+  /** The custom script texts as the trigger files hold them (the object `sources.custom` is). */
+  custom: CustomTextFile | null;
+  triggersWere: string;
+  /** The script files as read, by project path. */
+  scriptsWere: Map<string, string>;
+}
+
+/** The chapter maps of a campaign project kept unpacked under maps/<dir>/ (each a project: its w3proj.toml). */
+function chapterDirs(files: readonly string[]): string[] {
+  return files.flatMap((f) => { const m = /^maps\/([^/]+)\/w3proj\.toml$/i.exec(f.replace(/\\/g, "/")); return m ? [m[1]] : []; });
+}
+
+/** Reads a map project's referencing files: object data, placed objects, the map info, the triggers, the scripts. Throws,
+ *  naming it, when a file that is there can't be read (its references can't be told). */
+async function readScope(w3: W3Api, read: (path: string) => Promise<string | null>, scope: Scope, env: RenameEnv, stillHere: () => void): Promise<ScopeRead> {
+  const { base } = scope;
+  const listed = (p: string) => scope.files.find((f) => lower(f) === lower(p));
   /** A map file by its name under map/ ("war3map.w3u"): its JSON form, else the raw file (read only), else null. */
   const docOf = async (name: string): Promise<Doc | null> => {
     const json = listed(`map/${name}.json`);
     if (json) {
-      const text = await read(json);
+      const text = await read(base + json);
       if (text === null) return null;
       let splice: SpliceDoc;
-      try { splice = spliceJson(text); } catch (e) { throw new Error(`Not changed: ${json} is there but isn't readable JSON (${(e as Error).message}), so the references in it can't be told.`); }
-      return { path: json, json: splice.doc, splice, was: text };
+      try { splice = spliceJson(text); } catch (e) { throw new Error(`Not changed: ${base}${json} is there but isn't readable JSON (${(e as Error).message}), so the references in it can't be told.`); }
+      return { path: base + json, rel: json, json: splice.doc, splice, was: text };
     }
     const raw = listed(`map/${name}`);
     if (!raw) return null;
     let decoded: unknown;
-    try { decoded = JSON.parse(await w3.backend.invoke<string>("codec_decode", { root, path: raw })); } catch (e) {
-      throw new Error(`Not changed: ${raw} can't be read (${(e as Error)?.message ?? e}), so the references in it can't be told.`);
+    try { decoded = JSON.parse(await w3.backend.invoke<string>("codec_decode", { root: scope.root, path: raw })); } catch (e) {
+      throw new Error(`Not changed: ${base}${raw} can't be read (${(e as Error)?.message ?? e}), so the references in it can't be told.`);
     }
-    return { path: raw, json: decoded, splice: null, was: JSON.stringify(decoded) };
+    return { path: base + raw, rel: raw, json: decoded, splice: null, was: JSON.stringify(decoded) };
   };
 
   // Object data: each kind's file and its Skin half (one list per kind, as the search looks at them).
@@ -94,7 +129,7 @@ export async function planRename(w3: W3Api, read: (path: string) => Promise<stri
   const kinds: UsageSources["kinds"] = [];
   for (const [ext, label] of OBJECT_KINDS) {
     const objects: UsageSources["kinds"][number]["objects"] = [];
-    for (const name of [`war3map.${ext}`, `war3mapSkin.${ext}`]) {
+    for (const name of [`${scope.prefix}.${ext}`, `${scope.prefix}Skin.${ext}`]) {
       const d = await docOf(name);
       if (!d) continue;
       const f = d.json as { original?: unknown; custom?: unknown };
@@ -106,38 +141,37 @@ export async function planRename(w3: W3Api, read: (path: string) => Promise<stri
   }
   const placedOf = async (name: string, key: string) => {
     const d = await docOf(name);
-    if (!d) return [];
+    if (!d) return { list: [] as UsageSources["units"], doc: null };
     const list = (d.json as Record<string, unknown>)?.[key];
     if (!Array.isArray(list)) throw new Error(`Not changed: ${d.path} has no list of ${key}, so the references in it can't be told.`);
     docs.push(d);
-    return list as UsageSources["units"];
+    return { list: list as UsageSources["units"], doc: d };
   };
-  const units = await placedOf("war3mapUnits.doo", "units");
-  const doodads = await placedOf("war3map.doo", "doodads");
+  const units = (await placedOf("war3mapUnits.doo", "units")).list;
+  const doo = await placedOf("war3map.doo", "doodads");
+  const specials = (doo.doc?.json as { specials?: unknown } | undefined)?.specials;
+  if (specials !== undefined && !Array.isArray(specials)) throw new Error(`Not changed: ${doo.doc!.path} has special doodads that aren't a list, so the references in it can't be told.`);
   const info = await docOf("war3map.w3i");
   if (info) docs.push(info);
-  const doodadDoc = docs.find((d) => /war3map\.doo(\.json)?$/i.test(d.path));
-  // Special doodads (cliffs and the like) hold doodad ids no reference kind rewrites.
-  if (subject.kind === "object" && (doodadDoc?.json as { specials?: { id?: unknown }[] } | undefined)?.specials?.some?.((x) => x?.id === subject.id)) {
-    throw new Error(`Not changed: special doodads in ${doodadDoc!.path} are of type ${subject.id}, which this can't change.`);
-  }
 
   // The triggers: the trigger folders through the backend, or raw war3map.wtg / .wct (read only).
-  const wtg = wtgPath(w3.workspace.files());
+  const wtg = wtgPath(scope.files.map((path) => ({ path })));
   let triggers: TriggerFile | null = null, custom: CustomTextFile | null = null;
-  let layout: Awaited<ReturnType<W3Api["workspace"]["readTriggers"]>> = null;
+  let layout: ProjectTriggers | null = null;
+  const readLayout = () => (base ? w3.backend.invoke<ProjectTriggers | null>("triggers_read", { root: scope.root }) : w3.workspace.readTriggers());
   if (wtg && lower(wtg) === TRIGGERS_ROOT) {
-    layout = await w3.workspace.readTriggers();
-    if (!layout) throw new Error(`Not changed: ${TRIGGERS_DIR}/ can't be read, so the references in the triggers can't be told.`);
+    layout = await readLayout();
+    if (!layout) throw new Error(`Not changed: ${base}${TRIGGERS_DIR}/ can't be read, so the references in the triggers can't be told.`);
     triggers = structuredClone(layout.file);
     custom = structuredClone(layout.custom);
   } else if (wtg) {
     try {
-      const r = await readTriggerFiles(w3.workspace, wtg, async () => parseTriggerData(await w3.game.readText("UI\\TriggerData.txt")));
+      const io = { readTriggers: readLayout, readBytes: (p: string) => w3.workspace.readBytes(base + p) };
+      const r = await readTriggerFiles(io, wtg, async () => parseTriggerData(await w3.game.readText("UI\\TriggerData.txt")));
       triggers = r.file;
       custom = r.custom;
     } catch (e) {
-      throw new Error(`Not changed: ${wtg} is kept raw and can't be read (${(e as Error)?.message ?? e}), so the references in the triggers can't be told.`);
+      throw new Error(`Not changed: ${base}${wtg} is kept raw and can't be read (${(e as Error)?.message ?? e}), so the references in the triggers can't be told.`);
     }
   }
   const triggersWere = JSON.stringify([triggers, custom]);
@@ -148,17 +182,18 @@ export async function planRename(w3: W3Api, read: (path: string) => Promise<stri
   // and so is a kept one Studio wrote last (its stamp: the save after the rename regenerates it).
   const scripts: UsageSources["scripts"] = [];
   const scriptsWere = new Map<string, string>();
-  for (const path of files) {
-    if (!SCRIPT.test(path) || /^build\//i.test(path) || isTriggerLayoutPath(path) || /^\.w3proj\//i.test(path)) continue;
-    const isMapScript = /^map\/war3map\.(j|lua)$/i.test(path);
+  for (const rel of scope.files) {
+    if (!SCRIPT.test(rel) || /^build\//i.test(rel) || isTriggerLayoutPath(rel) || /^\.w3proj\//i.test(rel)) continue;
+    const isMapScript = /^map\/war3map\.(j|lua)$/i.test(rel);
     if (isMapScript && layout?.script === "generated") continue;
+    const path = base + rel;
     // One outside map/ is never written (a change there refuses), so it isn't read through the edit's reader.
-    const text = await (/^map\//i.test(path) ? read(path) : readTextFile(w3.workspace, path))
+    const text = await (/^map\//i.test(rel) ? read(path) : readTextFile(w3.workspace, path))
       .catch((e) => { throw new Error(`Not changed: ${path} can't be read (${(e as Error)?.message ?? e}), so the references in it can't be told.`); });
     if (text === null) continue;
     if (isMapScript && triggers) {
       // A stamp that is there but can't be read refuses: whose script it is can't be told.
-      const stamp = await orNullIfMissing(w3.workspace.readText(SCRIPT_STAMP));
+      const stamp = await orNullIfMissing(w3.workspace.readText(base + SCRIPT_STAMP));
       if (stamp !== null && stamp.trim() === scriptHash(text)) continue;
     }
     scripts.push({ path, text, generated: false });
@@ -167,78 +202,161 @@ export async function planRename(w3: W3Api, read: (path: string) => Promise<stri
   stillHere();
 
   const sources: UsageSources = {
-    triggers, custom, scripts, kinds, units, doodads,
+    triggers, custom, scripts, kinds, units, doodads: doo.list, specials: specials as UsageSources["specials"],
     itemTables: (info?.json as { itemTables?: unknown } | undefined)?.itemTables,
     mapInfo: info?.json, nameOf: env.nameOf,
     language: layout?.language ?? "jass",
     holdsIds: env.holdsIds,
   };
+  return { scope, docs, sources, layout, wtg, custom, triggersWere, scriptsWere };
+}
 
-  // Allowed? Checked against the map as it is now.
+/** Reads the map's referencing files (through `read`, the edit log's reader inside the edit) and renames the subject in
+ *  them: the plan. In a campaign project: the campaign's own object data and its chapter maps kept unpacked under
+ *  maps/. Throws, naming the reason, when it can't be done (nothing written then); RenameBlocked when files it can't
+ *  change or look into keep it from being done. */
+export async function planRename(w3: W3Api, read: (path: string) => Promise<string | null>, subject: RenameSubject, to: string, env: RenameEnv): Promise<RenamePlan> {
+  const root = requireMap(w3, "rename in").root;
+  await w3.workspace.filesReady();
+  const files = w3.workspace.files().map((f) => f.path);
+  const stillHere = () => { if (w3.workspace.project()?.root !== root) throw new Error("Not changed: another project was opened meanwhile."); };
+  const campaign = files.some((f) => /^map\/war3campaign\.w3f(\.json)?$/i.test(f));
+  if (campaign && subject.kind === "variable") throw new Error("A campaign has no variables of its own: rename a variable in the chapter map that has it.");
+
+  const scopes: Scope[] = [{ base: "", dir: null, root, prefix: campaign ? "war3campaign" : "war3map", files: campaign ? files.filter((f) => !/^maps\//i.test(f)) : files }];
+  if (campaign) {
+    for (const dir of chapterDirs(files)) {
+      const base = `maps/${dir}/`;
+      scopes.push({ base, dir, root: joinPath(root, "maps", dir), prefix: "war3map", files: files.filter((f) => lower(f).startsWith(lower(base))).map((f) => f.slice(base.length)) });
+    }
+  }
+  const reads: ScopeRead[] = [];
+  for (const scope of scopes) reads.push(await readScope(w3, read, scope, env, stillHere));
+  const own = reads[0];
+
+  // Allowed? Checked against the map (and a campaign's chapters) as it is now.
   let title: string;
   if (subject.kind === "object") {
-    const kind = kinds.find((k) => k.objects.some((o) => o.id === subject.id));
-    const own = kind?.objects.find((o) => o.id === subject.id);
-    if (!kind || !own) throw new Error(`${subject.id} isn't a custom object of this map.`);
+    const kind = own.sources.kinds.find((k) => k.objects.some((o) => o.id === subject.id));
+    const mine = kind?.objects.find((o) => o.id === subject.id);
+    if (!kind || !mine) throw new Error(`${subject.id} isn't a custom object of this ${campaign ? "campaign" : "map"}.`);
     const owner = (id: string): IdOwner => {
-      const k = kinds.find((x) => x.objects.some((o) => o.id === id));
-      return k ? { by: "custom", label: k.label, name: env.nameOf(id) } : env.gameOwner(id);
+      for (const r of reads) {
+        const k = r.sources.kinds.find((x) => x.objects.some((o) => o.id === id));
+        if (k) return { by: "custom", label: k.label, name: r.scope.dir ? `${env.nameOf(id)} in the chapter map ${r.scope.dir}` : env.nameOf(id) };
+      }
+      return env.gameOwner(id);
     };
-    const problem = objectIdProblem({ from: subject.id, to, ext: kind.ext, base: own.base }, owner);
+    const problem = objectIdProblem({ from: subject.id, to, ext: kind.ext, base: mine.base }, owner);
     if (problem) throw new Error(problem);
     title = `Change Object Id ${subject.id} to ${to}`;
   } else {
+    const triggers = own.sources.triggers;
     if (!triggers) throw new Error("This map has no triggers, so it has no variables.");
     const problem = variableNameProblem(subject.name, to, triggers.variables.map((v) => v.name));
     if (problem) throw new Error(problem);
     title = `Rename Variable ${subject.name} to ${to}`;
   }
 
-  const { usages, left } = renameInSources(subject, to, sources);
+  // The map's (the campaign's) own files, then each chapter's: there the object's references follow, and a chapter's
+  // own object of that id (one that takes the campaign's place there) gets the new id too.
+  const { usages, left } = renameInSources(subject, to, own.sources);
+  for (const r of reads.slice(1)) {
+    const s = r.sources, chapter = (u: Usage) => inSubproject(u, r.scope.base, r.scope.dir!, r.wtg ?? TRIGGERS_ROOT);
+    usages.push(...findUsages(subject, s).map(chapter));
+    if (subject.kind === "object") renameObjectDefinition(s.kinds, subject.id, to);
+    left.push(...rewriteUsages(subject, to, s).map(chapter));
+  }
 
-  // What it writes. A file that can't take the change refuses all of it: never half a rename.
+  // What it writes. A file that can't take the change, or can't be looked into, refuses all of it: never half a rename.
   const writes: RenamePlan["writes"] = [];
+  const blockers: Blocker[] = [];
   const cant = (path: string, why: string) => new Error(`Not changed: ${path} ${why}, so ${subject.kind === "object" ? `${subject.id} can't get its new id` : `${subject.name} can't be renamed`} everywhere.`);
   /** Paths as the user knows them (an object kind's flat file rather than the object folders' files it comes to). */
   const shown: string[] = [];
-  const folders = await objectFolders(read, listed, cant);
-  for (const d of docs) {
-    if (d.splice) {
-      let text: string | null;
-      try { text = d.splice.text(); } catch (e) { throw cant(d.path, `can't be changed in place (${(e as Error).message})`); }
-      if (text === null) continue;
-      shown.push(d.path);
-      if (!(await folders.take(d))) writes.push({ path: d.path, text });
-    } else if (JSON.stringify(d.json) !== d.was) throw cant(d.path, "is kept raw in this project and refers to it");
+  for (const r of reads) {
+    const base = r.scope.base;
+    const folders = await objectFolders(read, r.scope, cant);
+    for (const d of r.docs) {
+      if (d.splice) {
+        let text: string | null;
+        try { text = d.splice.text(); } catch (e) { throw cant(d.path, `can't be changed in place (${(e as Error).message})`); }
+        if (text === null) continue;
+        shown.push(d.path);
+        if (!(await folders.take(d))) writes.push({ path: d.path, text });
+      } else if (JSON.stringify(d.json) !== d.was) blockers.push({ path: d.path, why: "is kept raw in this project and refers to it" });
+    }
+    writes.push(...await folders.writes());
+    const s = r.sources;
+    if (JSON.stringify([s.triggers, s.custom]) !== r.triggersWere) {
+      if (!r.layout) blockers.push({ path: base + (r.wtg ?? WTG_RAW), why: `is kept raw in this project${s.custom ? ` (with ${base}${WCT_RAW})` : ""} and refers to it` });
+      else {
+        const save = { file: s.triggers!, custom: r.custom!, stored: r.layout.stored };
+        const plan = base ? await w3.backend.invoke<TriggersPlan>("triggers_plan", { root: r.scope.root, save }) : await w3.workspace.planTriggers(save);
+        writes.push(...plan.write.map((w) => ({ path: base + w.path, text: w.text })), ...plan.delete.map((path) => ({ path: base + path, text: null })));
+        shown.push(...plan.write.map((w) => base + w.path), ...plan.delete.map((p) => base + p));
+      }
+    }
+    for (const f of s.scripts) {
+      if (f.text === r.scriptsWere.get(f.path)) continue;
+      if (!/^map\//i.test(f.path.slice(base.length))) { blockers.push({ path: f.path, why: "is outside map/ (where this changes files) and refers to it" }); continue; }
+      writes.push({ path: f.path, text: f.text });
+      shown.push(f.path);
+    }
   }
-  writes.push(...await folders.writes());
-  if (JSON.stringify([triggers, custom]) !== triggersWere) {
-    if (!layout) throw cant(wtg ?? WTG_RAW, `is kept raw in this project${custom ? ` (with ${WCT_RAW})` : ""} and refers to it`);
-    const plan = await w3.workspace.planTriggers({ file: triggers!, custom: custom!, stored: layout.stored });
-    writes.push(...plan.write, ...plan.delete.map((path) => ({ path, text: null })));
-    shown.push(...plan.write.map((w) => w.path), ...plan.delete);
-  }
-  for (const f of scripts) {
-    if (f.text === scriptsWere.get(f.path)) continue;
-    if (!/^map\//i.test(f.path)) throw cant(f.path, "is outside map/ (where this changes files) and refers to it");
-    writes.push({ path: f.path, text: f.text });
-    shown.push(f.path);
-  }
+  // A packed chapter map can't be looked into: whether it refers to the object can't be told.
+  if (campaign) for (const f of files) if (PACKED_CHAPTER.test(f)) blockers.push({ path: f, why: "is a chapter map kept packed, which this can't look into (unpack it under maps/ in the Campaign Editor)" });
   stillHere();
 
   // Mentions in files no kind reads as references: listed, never changed.
-  const handled = new Set([...docs.map((d) => lower(d.path)), ...scripts.map((f) => lower(f.path))]);
-  for (const path of files) {
-    // The object and terrain folders' files are what the flat files read above are made of.
-    if (!/^map\//i.test(path) || !TEXT_FILE.test(path) || handled.has(lower(path)) || isTriggerLayoutPath(path) || /^map\/(objects|terrain)\//i.test(path)) continue;
-    if (/^map\/war3map\.(j|lua)$/i.test(path)) continue;
-    const text = await readTextFile(w3.workspace, path).catch(() => null);
-    if (text !== null) left.push(...textMentions(path, text, subject));
+  for (const r of reads) {
+    const base = r.scope.base;
+    const handled = new Set([...r.docs.map((d) => lower(d.rel)), ...r.sources.scripts.map((f) => lower(f.path.slice(base.length)))]);
+    for (const rel of r.scope.files) {
+      // The object and terrain folders' files are what the flat files read above are made of.
+      if (!/^map\//i.test(rel) || !TEXT_FILE.test(rel) || handled.has(lower(rel)) || isTriggerLayoutPath(rel) || /^map\/(objects|terrain)\//i.test(rel)) continue;
+      if (/^map\/war3map\.(j|lua)$/i.test(rel)) continue;
+      const text = await readTextFile(w3.workspace, base + rel).catch(() => null);
+      if (text === null) continue;
+      const found = textMentions(base + rel, text, subject);
+      left.push(...(r.scope.dir ? found.map((u) => inSubproject(u, base, r.scope.dir!, r.wtg ?? TRIGGERS_ROOT)) : found));
+    }
   }
   stillHere();
 
+  if (blockers.length) {
+    const what = subject.kind === "object" ? `${subject.id} can't get its new id` : `${subject.name} can't be renamed`;
+    throw new RenameBlocked(`Not changed: ${blockers.map((b) => `${b.path} ${b.why}`).join("; ")}, so ${what} everywhere.`, title, usages, left, blockers);
+  }
   const key = JSON.stringify({ u: usages.map((u) => [u.label, u.count]), l: left.map((u) => [u.label, u.count]), w: writes.map((w) => w.path) });
   return { title, usages, left, writes, shown, key };
+}
+
+/** In a campaign project: the usages of each object in its chapter maps kept unpacked under maps/ (their saved files),
+ *  by subject, labelled with the chapter; and what couldn't be searched (a chapter whose files can't be read, a chapter
+ *  map kept packed). Nothing for another project. */
+export async function chapterUsages(w3: W3Api, ids: readonly string[], nameOf: (id: string) => string): Promise<{ usages: Usage[][]; unreadable: string[] }> {
+  const root = w3.workspace.project()?.root;
+  const files = w3.workspace.files().map((f) => f.path);
+  const out = { usages: ids.map((): Usage[] => []), unreadable: [] as string[] };
+  if (!root || !ids.length || !files.some((f) => /^map\/war3campaign\.w3f(\.json)?$/i.test(f))) return out;
+  const stillHere = () => { if (w3.workspace.project()?.root !== root) throw new Error("The project changed while the usages were searched."); };
+  const read = (path: string) => readTextFile(w3.workspace, path).catch((e) => { if (files.some((f) => lower(f) === lower(path))) throw e; return null; });
+  const env: RenameEnv = { holdsIds: () => true, gameOwner: () => null, nameOf };
+  for (const dir of chapterDirs(files)) {
+    const base = `maps/${dir}/`;
+    let r: ScopeRead;
+    try {
+      r = await readScope(w3, read, { base, dir, root: joinPath(root, "maps", dir), prefix: "war3map", files: files.filter((f) => lower(f).startsWith(lower(base))).map((f) => f.slice(base.length)) }, env, stillHere);
+    } catch (e) {
+      stillHere();
+      out.unreadable.push(`${base} (${(e as Error)?.message ?? e})`);
+      continue;
+    }
+    ids.forEach((id, i) => out.usages[i].push(...findUsages({ kind: "object", id }, r.sources).map((u) => inSubproject(u, base, dir, r.wtg ?? TRIGGERS_ROOT))));
+  }
+  for (const f of files) if (PACKED_CHAPTER.test(f)) out.unreadable.push(`${f} (a chapter map kept packed)`);
+  return out;
 }
 
 /** Each object kind's folder under map/objects/ (object_layout.rs KINDS). */
@@ -247,15 +365,28 @@ const KIND_FOLDERS: Record<string, string> = { w3u: "units", w3t: "items", w3b: 
 const HALF_KEYS = ["data", "skin"] as const;
 const TABLES = ["original", "custom"] as const;
 
+/** The bytes of an id as object data JSON holds it (objdata.rs Id): four printable characters, or `0x` and eight hex
+ *  digits for any other; null for neither. */
+function idBytes(id: string): number[] | null {
+  if (/^[\x20-\x7e]{4}$/.test(id)) return [...id].map((c) => c.charCodeAt(0));
+  const hex = /^0x([0-9a-fA-F]{8})$/.exec(id)?.[1];
+  return hex ? [0, 2, 4, 6].map((i) => parseInt(hex.slice(i, i + 2), 16)) : null;
+}
+
 /** The name of an object's file in the object folders (object_layout.rs file_stem): the id, with `~` and a hex digit
- *  marking its upper-case letters; null for an id named in hex there (not four letters or digits, or a device name),
- *  which this doesn't work out. */
+ *  marking its upper-case letters; `0x` and the id's bytes in hex for an id with other characters, or one Windows keeps
+ *  for a device (com1). Null for what isn't an id. */
 export function objectFileStem(id: string): string | null {
-  if (!/^[A-Za-z0-9]{4}$/.test(id)) return null;
-  let mask = 0;
-  for (const c of id) mask = (mask << 1) | (c >= "A" && c <= "Z" ? 1 : 0);
-  if (mask) return `${id}~${mask.toString(16)}`;
-  return /^(com|lpt)[0-9]$/.test(id) ? null : id;
+  const b = idBytes(id);
+  if (!b) return null;
+  const alnum = (c: number) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+  if (b.every(alnum)) {
+    const s = String.fromCharCode(...b);
+    const mask = b.reduce((m, c) => (m << 1) | (c >= 65 && c <= 90 ? 1 : 0), 0);
+    if (mask) return `${s}~${mask.toString(16)}`;
+    if (!/^(com|lpt)[0-9]$/.test(s)) return s;
+  }
+  return `0x${b.map((c) => c.toString(16).padStart(2, "0")).join("")}`;
 }
 
 type FlatObject = Record<string, unknown> & { base?: unknown; id?: unknown };
@@ -268,19 +399,21 @@ type FlatObject = Record<string, unknown> & { base?: unknown; id?: unknown };
  * into the object folders' own files instead: each changed object's file changed in place (its new id in a file of
  * that name), its line in `order.txt` naming the new file. Plain files: undo puts them back byte for byte.
  */
-async function objectFolders(read: (path: string) => Promise<string | null>, listed: (p: string) => string | undefined, cant: (path: string, why: string) => Error) {
+async function objectFolders(read: (path: string) => Promise<string | null>, scope: Scope, cant: (path: string, why: string) => Error) {
+  const base = scope.base;
+  const listed = (p: string) => scope.files.find((f) => lower(f) === lower(p));
   const rootPath = listed("map/objects/objects.json");
   let kinds: Record<string, unknown> = {};
   if (rootPath) {
-    const text = await read(rootPath);
-    try { kinds = (JSON.parse(text ?? "") as { files?: Record<string, unknown> }).files ?? {}; } catch { throw cant(rootPath, "is there but isn't readable JSON"); }
+    const text = await read(base + rootPath);
+    try { kinds = (JSON.parse(text ?? "") as { files?: Record<string, unknown> }).files ?? {}; } catch { throw cant(base + rootPath, "is there but isn't readable JSON"); }
   }
-  /** The object files changed, by their path now. */
+  /** The object files changed, by their path now (in the scope). */
   const changed = new Map<string, { path: string; splice: SpliceDoc; was: string; to: string; order: string }>();
   return {
     /** Takes a changed flat object file into the object folders' files; false when its kind isn't kept there. */
     async take(d: Doc): Promise<boolean> {
-      const m = /^map\/war3map(skin)?\.(w3[utbdahq])\.json$/i.exec(d.path);
+      const m = /^map\/war3(?:map|campaign)(skin)?\.(w3[utbdahq])\.json$/i.exec(d.rel);
       const folder = m && KIND_FOLDERS[m[2].toLowerCase()];
       const half = m?.[1] ? 1 : 0;
       const halves = folder ? kinds[folder] as Record<string, unknown> | undefined : undefined;
@@ -298,16 +431,17 @@ async function objectFolders(read: (path: string) => Promise<string | null>, lis
           let o = changed.get(`${dir}/${stem}.json`.toLowerCase());
           if (!o) {
             const path = listed(`${dir}/${stem}.json`);
-            const text = path ? await read(path) : null;
-            if (!path || text === null) throw cant(`${dir}/${stem}.json`, `isn't there (the file of ${key})`);
+            const text = path ? await read(base + path) : null;
+            if (!path || text === null) throw cant(`${base}${dir}/${stem}.json`, `isn't there (the file of ${key})`);
             let splice: SpliceDoc;
-            try { splice = spliceJson(text); } catch (e) { throw cant(path, `is there but isn't readable JSON (${(e as Error).message})`); }
-            if ((t ? (splice.doc as FlatObject)?.id : (splice.doc as FlatObject)?.base) !== key) throw cant(path, `isn't the file of ${key}`);
+            try { splice = spliceJson(text); } catch (e) { throw cant(base + path, `is there but isn't readable JSON (${(e as Error).message})`); }
+            if ((t ? (splice.doc as FlatObject)?.id : (splice.doc as FlatObject)?.base) !== key) throw cant(base + path, `isn't the file of ${key}`);
             o = { path, splice, was: text, to: path, order: `${dir}/order.txt` };
             changed.set(path.toLowerCase(), o);
           }
           const doc = o.splice.doc as Record<string, unknown>;
-          const mismatch = () => cant(o.path, `doesn't hold what ${d.path} says ${key} has`);
+          const at = o.path;
+          const mismatch = () => cant(base + at, `doesn't hold what ${d.path} says ${key} has`);
           if (t && key !== next) { doc.id = next; o.to = `${dir}/${nextStem}.json`; }
           for (const f of Object.keys(a[k])) {
             if (f !== "base" && f !== "id") carryStrings(doc[HALF_KEYS[half]], f, a[k][f], b[k][f], mismatch);
@@ -316,17 +450,17 @@ async function objectFolders(read: (path: string) => Promise<string | null>, lis
       }
       return true;
     },
-    /** The object folders' files to write: each changed object's (under its new name, the old one deleted) and the
-     *  `order.txt` lines naming renamed ones. */
+    /** The object folders' files to write (project paths): each changed object's (under its new name, the old one
+     *  deleted) and the `order.txt` lines naming renamed ones. */
     async writes(): Promise<{ path: string; text: string | null }[]> {
       const out: { path: string; text: string | null }[] = [];
       const orders = new Map<string, Map<string, string>>();
       for (const o of changed.values()) {
         let text: string | null;
-        try { text = o.splice.text(); } catch (e) { throw cant(o.path, `can't be changed in place (${(e as Error).message})`); }
-        if (o.to === o.path) { if (text !== null) out.push({ path: o.path, text }); continue; }
-        if (listed(o.to)) throw cant(o.to, "is there already");
-        out.push({ path: o.path, text: null }, { path: o.to, text: text ?? o.was });
+        try { text = o.splice.text(); } catch (e) { throw cant(base + o.path, `can't be changed in place (${(e as Error).message})`); }
+        if (o.to === o.path) { if (text !== null) out.push({ path: base + o.path, text }); continue; }
+        if (listed(o.to)) throw cant(base + o.to, "is there already");
+        out.push({ path: base + o.path, text: null }, { path: base + o.to, text: text ?? o.was });
         const stem = (p: string) => p.slice(p.lastIndexOf("/") + 1, -".json".length);
         if (!orders.has(o.order)) orders.set(o.order, new Map());
         orders.get(o.order)!.set(stem(o.path), stem(o.to));
@@ -335,7 +469,7 @@ async function objectFolders(read: (path: string) => Promise<string | null>, lis
         const path = listed(order);
         // None: the default order (by id), which the new id gives a place of its own in.
         if (!path) continue;
-        const text = await read(path);
+        const text = await read(base + path);
         if (text === null) continue;
         const lines = text.split("\n").map((line) => {
           const cr = line.endsWith("\r") ? "\r" : "";
@@ -343,7 +477,7 @@ async function objectFolders(read: (path: string) => Promise<string | null>, lis
           return name === undefined ? line : `${name}${cr}`;
         });
         const next = lines.join("\n");
-        if (next !== text) out.push({ path, text: next });
+        if (next !== text) out.push({ path: base + path, text: next });
       }
       return out;
     },
@@ -409,8 +543,10 @@ async function gameEnv(w3: W3Api): Promise<RenameEnv> {
 async function customIds(w3: W3Api): Promise<{ id: string; ext: string; label: string }[]> {
   const out: { id: string; ext: string; label: string }[] = [];
   const listed = new Set(w3.workspace.files().map((f) => lower(f.path)));
+  // A campaign's own objects are war3campaign.*.
+  const prefix = listed.has("map/war3campaign.w3f.json") || listed.has("map/war3campaign.w3f") ? "war3campaign" : "war3map";
   for (const [ext, label] of OBJECT_KINDS) {
-    const path = `map/war3map.${ext}.json`;
+    const path = `map/${prefix}.${ext}.json`;
     if (!listed.has(path)) continue;
     let f: { custom?: { id?: unknown }[] } | null = null;
     try { f = JSON.parse(await w3.workspace.readText(path)); } catch { f = null; }
@@ -419,8 +555,24 @@ async function customIds(w3: W3Api): Promise<{ id: string; ext: string; label: s
   return out;
 }
 
-/** What the Usages view shows of a plan: the references that change and what stays. */
-export interface RenamePreview { title: string; usages: Usage[]; left: Usage[] }
+/** What the Usages view shows of a plan: the references that change, what stays, and the files that keep it from being
+ *  done (a refused rename's). */
+export interface RenamePreview { title: string; usages: Usage[]; left: Usage[]; blockers?: Blocker[] }
+
+/** Before a rename: the editors with unsaved changes (other than view state) are saved, after the user agreed for
+ *  exactly those files; the rename reads and writes the saved files and never writes behind an open editor's back.
+ *  False when the user said no; throws when a file still has unsaved changes after its save. */
+export async function saveFirst(w3: W3Api, title: string): Promise<boolean> {
+  if (w3.editors.unsavedPaths().length) await w3.editors.saveViewOnly();
+  const unsaved = w3.editors.unsavedPaths();
+  if (!unsaved.length) return true;
+  const answer = await w3.window.showWarning(`${title}: ${unsaved.join(", ")} ${unsaved.length === 1 ? "has" : "have"} unsaved changes in the editor. The rename reads and changes the saved files: save ${unsaved.length === 1 ? "it" : "them"} first?`, "Save and Continue", "Cancel");
+  if (answer !== "Save and Continue") return false;
+  for (const p of unsaved) await w3.editors.save(p);
+  const still = w3.editors.unsavedPaths();
+  if (still.length) throw new Error(`Not changed: ${still.join(", ")} still ${still.length === 1 ? "has" : "have"} unsaved changes in the editor.`);
+  return true;
+}
 
 const count = (list: readonly Usage[]) => list.reduce((n, u) => n + u.count, 0);
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -435,16 +587,23 @@ export function registerRename(w3: W3Api, preview: (p: RenamePreview | null) => 
     running = true;
     try {
       const root = requireMap(w3, "rename in").root;
-      // The edit log refuses while anything is unsaved; said before the preview, naming the files.
-      if (w3.editors.unsavedPaths().length) await w3.editors.saveViewOnly();
-      const unsaved = w3.editors.unsavedPaths();
-      if (unsaved.length) throw new Error(`Not changed: ${unsaved.join(", ")} ${unsaved.length === 1 ? "has" : "have"} unsaved changes in the editor. Save or discard them first, then try again.`);
+      // The edit log refuses while anything is unsaved: asked before the preview, naming the files.
+      const what = subject.kind === "object" ? `Change Object Id ${subject.id}` : `Rename Variable ${subject.name}`;
+      if (!(await saveFirst(w3, what))) return null;
+      if (w3.workspace.project()?.root !== root) throw new Error("Not changed: another project was opened meanwhile.");
       const env = await gameEnv(w3);
       const disk = (path: string) => readTextFile(w3.workspace, path).catch((e) => {
         if (w3.workspace.files().some((f) => lower(f.path) === lower(path))) throw e;
         return null;
       });
-      const plan = await w3.window.withProgress("Finding what changes…", () => planRename(w3, disk, subject, to, env));
+      let plan: RenamePlan;
+      try {
+        plan = await w3.window.withProgress("Finding what changes…", () => planRename(w3, disk, subject, to, env));
+      } catch (e) {
+        // Refused for files it can't change: the preview lists what it would change and exactly those files.
+        if (e instanceof RenameBlocked && w3.workspace.project()?.root === root) await preview({ title: `${e.title} (refused)`, usages: e.usages, left: e.left, blockers: e.blockers });
+        throw e;
+      }
       if (w3.workspace.project()?.root !== root) throw new Error("Not changed: another project was opened meanwhile.");
       await preview({ title: `${plan.title} (preview)`, usages: plan.usages, left: plan.left });
       const n = count(plan.usages), stays = count(plan.left);

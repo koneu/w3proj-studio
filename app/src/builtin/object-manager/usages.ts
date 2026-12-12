@@ -13,7 +13,7 @@ import {
 import { h, formatBytes } from "../../workbench/dom";
 import type { MapContents } from "./data";
 import type { DeleteVerdict } from "../../lib/usageguard";
-import type { RenamePreview } from "./rename";
+import { chapterUsages, type RenamePreview } from "./rename";
 
 const VIEW = "w3.objectManager.usages";
 const SCRIPT = /\.(j|lua)$/i;
@@ -22,7 +22,9 @@ const SCRIPT = /\.(j|lua)$/i;
 type Shown =
   | { kind: "usages"; subject: Subject | null; title: string; usages: Usage[]; unreadable: string[];
       /** A rename's preview (rename.ts): what stays as it is (the subject only mentioned as text). */
-      left?: Usage[] }
+      left?: Usage[];
+      /** A refused rename's preview: the files that keep it from being done, and why. */
+      blockers?: { path: string; why: string }[] }
   | { kind: "unused"; rows: { path: string; size: number }[]; total: number; unknown: boolean };
 
 const subjectName = (s: Subject, c: MapContents) => (s.kind === "object" ? `${c.nameOf(s.id)} (${s.id})` : s.kind === "variable" ? `Variable ${s.name}` : s.path);
@@ -36,6 +38,8 @@ export function openPlace(w3: W3Api, p: Place): Promise<unknown> {
     case "point": return w3.commands.execute("w3.terrain.showPoint", p.x, p.y, p.id !== undefined ? { id: p.id, editorId: p.editorId } : undefined);
     case "file": return w3.editors.open(p.path);
     case "sound": return w3.commands.execute("w3.sounds.reveal", p.name);
+    // The terrain (a tile's place in the world needs the terrain's offset, which the terrain editor has).
+    case "tile": return w3.commands.execute("w3.terrain.showPoint");
     case "info": return w3.commands.execute("w3.mapInfo.open");
   }
 }
@@ -64,7 +68,7 @@ export function registerUsages(w3: W3Api, gather: () => Promise<MapContents>): D
     const s: UsageSources = {
       triggers: c.triggers, custom: c.customText ?? null, scripts, kinds: c.objects as UsageSources["kinds"],
       units: c.units as unknown as UsageSources["units"], doodads: c.doodads as unknown as UsageSources["doodads"],
-      itemTables: c.itemTables, mapInfo: c.mapInfo, nameOf: c.nameOf, sounds: c.sounds,
+      specials: c.specials, itemTables: c.itemTables, mapInfo: c.mapInfo, nameOf: c.nameOf, sounds: c.sounds,
     };
     return { c, s, unreadable };
   };
@@ -76,11 +80,18 @@ export function registerUsages(w3: W3Api, gather: () => Promise<MapContents>): D
     const imports = subjects.filter((x): x is Extract<Subject, { kind: "import" }> => x.kind === "import");
     const refs = imports.length ? await w3.commands.execute<Parameters<typeof fileUsages>[0][]>("w3.imports.findRefs", imports.map((i) => ({ from: i.path, skip: projectPath(i.path) }))) : [];
     if (rootNow() !== root) throw new Error("The project changed while the usages were searched.");
+    // A campaign's objects are used in its chapter maps (rename.ts chapterUsages; nothing in a map project).
+    const objectIds = subjects.flatMap((x) => (x.kind === "object" ? [x.id] : []));
+    const chapters = await chapterUsages(w3, objectIds, c.nameOf);
+    if (rootNow() !== root) throw new Error("The project changed while the usages were searched.");
     const results = subjects.map((subject) => ({
       subject, name: subjectName(subject, c),
-      usages: findUsages(subject, subject.kind === "import" ? { ...s, files: refs[imports.indexOf(subject)] } : s),
+      usages: [
+        ...findUsages(subject, subject.kind === "import" ? { ...s, files: refs[imports.indexOf(subject)] } : s),
+        ...(subject.kind === "object" ? chapters.usages[objectIds.indexOf(subject.id)] : []),
+      ],
     }));
-    return { results, unreadable };
+    return { results, unreadable: [...unreadable, ...chapters.unreadable] };
   };
 
   const show = (what: Shown) => {
@@ -177,7 +188,11 @@ export function registerUsages(w3: W3Api, gather: () => Promise<MapContents>): D
       for (const r of shown.rows) el.append(row(r.path, formatBytes(r.size), null, { go: () => void w3.commands.execute("w3.imports.open").catch(fail) }));
       return;
     }
-    const { usages, title, unreadable, left } = shown;
+    const { usages, title, unreadable, left, blockers } = shown;
+    if (blockers?.length) {
+      el.append(h("div.camp-side-head.usage-blocked", {}, `Not changed: ${blockers.length} file${blockers.length === 1 ? "" : "s"} can't take the change`));
+      for (const b of blockers) el.append(row(b.path, b.why, { kind: "file", path: b.path }));
+    }
     const total = usages.reduce((n, u) => n + u.count, 0);
     el.append(h("div.camp-side-head", {}, `${title}: ${total ? `${total} use${total === 1 ? "" : "s"} in ${usages.length} place${usages.length === 1 ? "" : "s"}` : "not used anywhere"}`));
     if (unreadable.length) el.append(h("div.view-empty", {}, `Couldn't read ${unreadable.join(", ")}: uses there are missing.`));
@@ -241,6 +256,6 @@ export function registerUsages(w3: W3Api, gather: () => Promise<MapContents>): D
   return {
     dispose: () => { for (const s of subs) s.dispose(); },
     // A rename's preview and result (rename.ts): the references, and what stays.
-    preview: async (p) => { await show(p ? { kind: "usages", subject: null, title: p.title, usages: p.usages, unreadable: [], left: p.left } : { kind: "usages", subject: null, title: "", usages: [], unreadable: [] }); },
+    preview: async (p) => { await show(p ? { kind: "usages", subject: null, title: p.title, usages: p.usages, unreadable: [], left: p.left, blockers: p.blockers } : { kind: "usages", subject: null, title: "", usages: [], unreadable: [] }); },
   };
 }
