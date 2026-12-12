@@ -691,3 +691,17 @@ test("a workspace step whose change sits in editors (offerUndo editors): their s
   assert.equal(editors.workspaceUndo(), null, "control: without editors, any editor's change ends it");
   assert.equal(undone, 0);
 });
+
+test("Undo of a workspace step is work under way until it has ended: waiting for the editors to settle waits for it", async () => {
+  const { editors } = setup();
+  const gate = deferred();
+  let done = false;
+  editors.offerUndo({ label: "rename", live: () => true, undo: async () => { await gate.promise; done = true; } });
+  assert.equal(editors.undo(), true);
+  assert.equal(editors.pending.size, 1, "the undo is counted while it runs");
+  const idle = editors.pending.idle().then(() => done);
+  await flushMicrotasks();
+  assert.equal(done, false);
+  gate.resolve();
+  assert.equal(await idle, true, "idle() resolves only after the undo ended");
+});

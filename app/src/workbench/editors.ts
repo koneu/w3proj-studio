@@ -179,7 +179,8 @@ export class EditorService {
     if (!s) return false;
     this.workspaceStep = null;
     this.showActions();
-    void s.undo();
+    // Counted as work under way (settled() waits for it): the key's job isn't done until the files and editors are back.
+    void this.pending.run(() => s.undo());
     return true;
   }
 

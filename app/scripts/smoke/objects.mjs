@@ -3296,7 +3296,8 @@ async function renameAcrossMap(page, found) {
     const text = (rel) => readFileSync(join(k.root, rel), "utf8");
     await page.evaluate(`(() => { window.__rnKept = { warn: w3.window.showWarning, info: w3.window.showInfo }; window.__rnAsked = []; window.__rnAnswer = "Change"; window.__rnSave = "Cancel";
       w3.window.showWarning = async (m, ...a) => { window.__rnAsked.push(m); return a.includes("Change") ? window.__rnAnswer : a.includes("Save and Continue") ? window.__rnSave : undefined; };
-      w3.window.showInfo = async (m) => { window.__rnInfo.push(m); return undefined; }; window.__rnInfo = []; })()`);
+      w3.window.showInfo = async (m) => { window.__rnInfo.push(m); return undefined; }; window.__rnInfo = []; window.__rnKept.error = w3.window.showError;
+      w3.window.showError = async (m) => { window.__rnInfo.push(\`error: \${m}\`); return undefined; }; })()`);
     const asked = () => page.evaluate(`window.__rnAsked.splice(0)`);
 
     const unit = JSON.parse(await k.tool("create_object", { kind: "units", base: "hfoo", name: "Rename Target" })).id;
@@ -3417,6 +3418,7 @@ async function renameAcrossMap(page, found) {
     const state = (p) => page.evaluate(`JSON.stringify(w3.editors.live(${lit(p)})?.read() ?? null)`);
     const statesBefore = await Promise.all(editorPaths.map(state));
     await asked();
+    await page.evaluate(`window.__rnInfo.splice(0)`);
     const viaEditors = await run("w3.usages.changeObjectId", unit, "hzz8");
     await settled(page);
     const liveAsked = await asked();
@@ -3439,6 +3441,7 @@ async function renameAcrossMap(page, found) {
     const editorsFiles = liveChanged.filter((p) => /^map\/(renamelib\.j|triggers\/|objects\/units\/|war3map(Skin)?\.w3u)/i.test(p));
     if (editorsFiles.length || !liveChanged.length) fail(`files changed on disk: ${lit(liveChanged)}`);
     // One Undo (Ctrl+Z's command) takes back the files and the editors' steps; the editors keep their own changes.
+    // The undo runs on after the command returns; settled() waits for it (it is counted as work under way).
     await page.evaluate(`w3.commands.execute("workbench.undo")`);
     await settled(page);
     const liveAfter = mapFiles();
@@ -3471,7 +3474,7 @@ async function renameAcrossMap(page, found) {
     await settled(page);
     if (!(await k.triggers()).file.variables.some((v) => v.name === "RenVar")) fail("undo didn't bring back the variable's name");
   } catch (e) { found.push(`rename across the map: ${e.message}`); } finally {
-    await page.evaluate(`(() => { if (window.__rnKept) { w3.window.showWarning = window.__rnKept.warn; w3.window.showInfo = window.__rnKept.info; } })()`).catch(() => {});
+    await page.evaluate(`(() => { if (window.__rnKept) { w3.window.showWarning = window.__rnKept.warn; w3.window.showInfo = window.__rnKept.info; w3.window.showError = window.__rnKept.error; } })()`).catch(() => {});
     await page.evaluate(`w3.editors.saveAll()`).catch(() => {});
     await settled(page).catch(() => {});
     await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
