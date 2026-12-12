@@ -617,6 +617,7 @@ export class Workbench {
         reopen: (p, providerId) => wb.editors.reopenClean(p, providerId),
         restore: () => wb.editors.restore(),
         offerUndo: (step) => wb.editors.offerUndo(step),
+        live: (p) => wb.editors.live(p),
       },
       window: {
         showInfo: (m, ...a) => wb.notifications.show("info", m, a),

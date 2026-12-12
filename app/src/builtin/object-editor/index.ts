@@ -1,4 +1,4 @@
-import type { ExtensionContext, W3Api, MenuItem } from "../../extensions/api";
+import type { ExtensionContext, LiveModel, W3Api, MenuItem } from "../../extensions/api";
 import { addKeyContext, UNDO_CONTEXT, undoStepOf } from "../../lib/keybindings";
 import { ObjectLedger, type Touched } from "./objectledger";
 import { startOpenReads } from "./openreads";
@@ -548,7 +548,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             ...listMenu(),
             ...(many ? [] : [{ label: "Find Usages", run: () => void w3.commands.execute("w3.usages.findFor", { kind: "object", id: o.id || o.base }).catch(failed) }]),
             ...(many || (kind !== "w3u" && kind !== "w3q") ? [] : [{ label: "Show in Tech Tree", run: () => void w3.commands.execute("w3.techTree.show", { kind: "object", id: o.id || o.base }).catch(failed) }]),
-            // Across the map's saved files, every reference following (Object Manager: w3.usages.changeObjectId).
+            // Across the map, every reference following (Object Manager: w3.usages.changeObjectId).
             ...(many || !o.id ? [] : [{ label: "Change Object Id…", run: () => void w3.commands.execute("w3.usages.changeObjectId", o.id).catch(() => {}) }]),
             { label: many ? `Copy ${selection.size} objects` : "Copy", shortcut: "Ctrl+C", run: copySelection },
             { label: many ? `Export ${selection.size} objects…` : "Export Object…", run: () => void exportSelection().catch(failed) },
@@ -970,6 +970,35 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           void prunedTextsOf(w3, WTS).then((m) => { if (!closed && n === prunedReads) pruned = m; });
         }));
 
+        // The objects as edited here (the Skin file's fields merged in), for a rename across the map (one object for the
+        // editor's life: who holds it can tell this editor from one opened later): its change is one undo step, the
+        // objects stay the same ones (the selection keeps pointing at them), the tab stays unsaved.
+        const liveModel: LiveModel = {
+          kind: "objects",
+          paths: skinPath.toLowerCase() === doc.path.toLowerCase() ? [doc.path] : [doc.path, skinPath],
+          read: () => structuredClone({ custom: file.custom, original: file.original }),
+          apply: (state) => {
+            const s = state as { custom?: unknown; original?: unknown } | null;
+            if (closed || !Array.isArray(s?.custom) || !Array.isArray(s.original) || s.custom.length !== file.custom.length || s.original.length !== file.original.length) {
+              throw new Error(`${doc.path}: the objects to take don't match the editor's.`);
+            }
+            const touched: Obj[] = [];
+            const take = (o: Obj, next: Obj) => {
+              if (JSON.stringify(o) === JSON.stringify(next)) return;
+              const rec = o as unknown as Record<string, unknown>;
+              for (const key of Object.keys(rec)) delete rec[key];
+              Object.assign(rec, structuredClone(next));
+              touched.push(o);
+            };
+            file.custom.forEach((o, i) => take(o, (s.custom as Obj[])[i]));
+            file.original.forEach((o, i) => take(o, (s.original as Obj[])[i]));
+            const was = ledger.newest;
+            if (touched.length) { markDirty(touched); renderList(); renderDetail(); }
+            const mine = ledger.newest;
+            const undoable = () => !closed && mine !== was && ledger.newest === mine;
+            return { undoable, undo: () => { if (!undoable()) return false; step(-1); renderList(); return true; } };
+          },
+        };
         return {
           undo: () => step(-1),
           redo: () => step(1),
@@ -977,6 +1006,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           backup: saving.backup,
           restoreMergesDisk: true,
           restoreBackup: saving.restoreBackup,
+          live: () => (doc.readOnly || closed ? null : liveModel),
           save: saving.save,
           focus: () => search.focus(),
           // The selected object, kept with the project's open tabs.

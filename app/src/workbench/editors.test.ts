@@ -668,3 +668,26 @@ test("closeAll (a project switch) doesn't show the next tab after each close: no
   assert.equal(activated.length, before, "nor their extensions");
   assert.deepEqual(active, [null], "told once that nothing is shown");
 });
+
+test("a workspace step whose change sits in editors (offerUndo editors): their saying they're unsaved doesn't end it, another editor's does; live() gives the one unsaved editor's state", async () => {
+  const { editors, docs } = setup();
+  const model = { kind: "text" as const, paths: ["a.j"], read: () => "x", apply: () => ({ undoable: () => true, undo: () => true }) };
+  editors.registerProvider("test.ed", { async resolve(_el, doc) { docs.set(doc.path, doc); return doc.path === "a.j" ? { live: () => model } : {}; } });
+  await editors.open("a.j", "test.ed");
+  await editors.open("b.j", "test.ed");
+  assert.equal(editors.live("a.j"), null, "not unsaved: nothing to hand on");
+  docs.get("a.j")!.setDirty(true);
+  docs.get("b.j")!.setDirty(true);
+  assert.equal(editors.live("a.j"), model);
+  assert.equal(editors.live("b.j"), null, "an editor without a state of its own");
+  let undone = 0;
+  editors.offerUndo({ label: "rename", live: () => true, undo: async () => { undone++; }, editors: ["a.j"] });
+  docs.get("a.j")!.setDirty(true);
+  assert.notEqual(editors.workspaceUndo(), null, "the editor holding its step doesn't end it");
+  docs.get("b.j")!.setDirty(true);
+  assert.equal(editors.workspaceUndo(), null, "control: another editor's change does");
+  editors.offerUndo({ label: "rename", live: () => true, undo: async () => { undone++; } });
+  docs.get("a.j")!.setDirty(true);
+  assert.equal(editors.workspaceUndo(), null, "control: without editors, any editor's change ends it");
+  assert.equal(undone, 0);
+});

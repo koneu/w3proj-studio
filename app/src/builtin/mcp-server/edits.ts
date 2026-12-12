@@ -1,7 +1,8 @@
 // Every change an AI tool makes goes through here, so the rules hold for all of them:
 //
 // - Nothing is written while anything in the app is unsaved. An editor's memory and the file would
-//   drift apart, and which of them wins would depend on who saves last.
+//   drift apart, and which of them wins would depend on who saves last. The one exception is an edit that put its
+//   change into those editors itself (EditOptions.held): it writes everything but their files.
 // - Only files under map/, but for the few the tools keep elsewhere themselves (loggedPath). An AI that could write
 //   .w3proj/ as it likes could install its own extensions.
 // - One edit at a time, reading and writing together: parallel calls can't overwrite each other.
@@ -45,6 +46,12 @@ export interface EditIO {
    *  nothing more, since read and write go to whatever project is open. Absent: not bound. */
   opening?(): string | null;
 }
+
+/** How an edit or undo treats the editors. `held`: files whose unsaved editors hold the change themselves (a rename
+ *  through the open editors' state, LiveModel): their unsaved changes don't refuse it, and it never writes them. */
+export interface EditOptions { held?: readonly string[] }
+
+const heldKey = (path: string) => path.replace(/\\/g, "/").toLowerCase();
 
 /** An edit or undo refused because another project was opened while it was under way (EditIO.opening). */
 export class ProjectSwitchedError extends Error {}
@@ -130,14 +137,16 @@ export class EditLog {
   }
 
   /** In turn, bound to project opening `at` (undefined: unbound): its reads and writes are refused once another is open. */
-  private inProject<T>(at: string | null | undefined, what: string, task: () => Promise<T>): Promise<T> {
+  private inProject<T>(at: string | null | undefined, what: string, task: () => Promise<T>, opts: EditOptions = {}): Promise<T> {
     return this.inTurn(async () => {
       this.bound = at === undefined ? undefined : { at, what, written: [] };
+      this.held = new Set((opts.held ?? []).map(heldKey));
       try {
         this.stillOpen();
         return await task();
       } finally {
         this.bound = undefined;
+        this.held = new Set();
       }
     });
   }
@@ -170,14 +179,28 @@ export class EditLog {
     this.bound?.written.push(path);
   }
 
+  /** The paths whose unsaved editors the edit or undo in its turn holds its change in (EditOptions.held), lower case. */
+  private held = new Set<string>();
+
+  /** The unsaved files that keep an edit from being written: all but the held ones. */
+  private unsavedNow(): string[] {
+    return this.io.unsaved().filter((p) => !this.held.has(heldKey(p)));
+  }
+
+  /** Refuses writing a file whose unsaved editor holds the change (EditOptions.held): its save would write over it. */
+  private refuseHeld(not: "Not changed" | "Not undone", paths: readonly string[]) {
+    const held = paths.filter((p) => this.held.has(heldKey(p)));
+    if (held.length) throw new Error(`${not}: ${held.join(", ")} ${held.length === 1 ? "has" : "have"} unsaved changes in the editor, which this would write over.`);
+  }
+
   private async refuseUnsaved(not: "Not changed" | "Not undone") {
     // Opened or closed categories alone are saved, not refused.
-    if (this.io.unsaved().length) await this.io.saveViewOnly?.();
+    if (this.unsavedNow().length) await this.io.saveViewOnly?.();
     this.refuseUnsavedNow(not);
   }
 
   private refuseUnsavedNow(not: "Not changed" | "Not undone") {
-    const open = this.io.unsaved();
+    const open = this.unsavedNow();
     if (!open.length) return;
     // The app's own commands (Adjust Map String IDs, …) come here too: a person reads the first, an AI client the second.
     const what = `${not}: ${open.join(", ")} ${open.length === 1 ? "has" : "have"} unsaved changes in the editor.`;
@@ -255,8 +278,8 @@ export class EditLog {
 
   /** `change` reads what it needs and gives the new texts. False if nothing changed. `startedIn`: the project opening
    *  the edit belongs to (EditIO.opening, taken when the tool started); by default the one open now. */
-  edit(title: string, change: (read: (path: string) => Promise<string | null>) => Promise<EditFile[]>, follow?: EditFollow, startedIn?: string | null): Promise<boolean> {
-    return this.editRecord(title, change, follow, startedIn).then((id) => id !== null);
+  edit(title: string, change: (read: (path: string) => Promise<string | null>) => Promise<EditFile[]>, follow?: EditFollow, startedIn?: string | null, opts?: EditOptions): Promise<boolean> {
+    return this.editRecord(title, change, follow, startedIn, opts).then((id) => id !== null);
   }
 
   /** The id of the newest edit that can be undone (undo takes it back first), or null for none. */
@@ -265,7 +288,7 @@ export class EditLog {
   }
 
   /** Like `edit`; resolves with the edit's id (the group's, in a group), null if nothing changed. */
-  editRecord(title: string, change: (read: (path: string) => Promise<string | null>) => Promise<EditFile[]>, follow?: EditFollow, startedIn?: string | null): Promise<number | null> {
+  editRecord(title: string, change: (read: (path: string) => Promise<string | null>) => Promise<EditFile[]>, follow?: EditFollow, startedIn?: string | null, opts?: EditOptions): Promise<number | null> {
     // Bound when it's asked for, not when its turn comes: a switch while it waits refuses it too.
     const at = startedIn === undefined ? this.openingNow() : this.io.opening ? startedIn : undefined;
     return this.inProject(at, `Not changed ("${title}")`, async () => {
@@ -291,6 +314,7 @@ export class EditLog {
         if (before !== f.text) files.push({ path: f.path, before, after: f.text });
       }
       if (!files.length) return null;
+      this.refuseHeld("Not changed", files.map((f) => f.path));
       const derivedPaths = this.io.derived?.(files.map((f) => f.path)) ?? [];
       // Work due from an earlier save belongs to the files as they are now, not to this edit.
       if (derivedPaths.length) await this.settle();
@@ -350,17 +374,18 @@ export class EditLog {
       }
       this.onChange();
       return record.id;
-    });
+    }, opts);
   }
 
   /** Takes back the newest edit, unless its files changed since. Its title, or null if there's none. `only`: only
    *  that edit (EditLog.editRecord's id); null, and nothing undone, when another one is the newest now. */
-  undo(only?: number): Promise<string | null> {
+  undo(only?: number, opts?: EditOptions): Promise<string | null> {
     return this.inProject(this.openingNow(), "Not undone", async () => {
       const last = this.records.at(-1);
       if (!last || (only !== undefined && last.id !== only)) return null;
       this.refuseBusy("Not undone");
       await this.refuseUnsaved("Not undone");
+      this.refuseHeld("Not undone", last.files.map((f) => f.path));
       // Undoing closes a group: edits after this one wouldn't belong to anything.
       this.group = null;
       for (const f of last.files) {
@@ -398,6 +423,6 @@ export class EditLog {
       }
       this.onChange();
       return last.title;
-    });
+    }, opts);
   }
 }

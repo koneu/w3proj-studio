@@ -119,6 +119,8 @@ export class ObjectLedger<T extends object> {
     return true;
   }
 
+  /** The step undo takes back next (compared by identity: whether a step is still the newest), if any. */
+  get newest(): object | undefined { return this.undos.at(-1); }
   get canUndo() { return this.undos.length > 0; }
   get canRedo() { return this.redos.length > 0; }
 

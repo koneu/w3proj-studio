@@ -268,6 +268,6 @@ export function registerUsages(w3: W3Api, gather: () => Promise<MapContents>): D
   return {
     dispose: () => { for (const s of subs) s.dispose(); },
     // A rename's preview and result (rename.ts): the references, and what stays.
-    preview: async (p) => { await show(p ? { kind: "usages", subject: null, title: p.title, usages: p.usages, unreadable: [], left: p.left, blockers: p.blockers } : { kind: "usages", subject: null, title: "", usages: [], unreadable: [] }); },
+    preview: async (p) => { await show(p ? { kind: "usages", subject: null, title: p.title, usages: p.usages, unreadable: (p.unsearched ?? []).map((f) => `${f} (a chapter map kept packed)`), left: p.left, blockers: p.blockers } : { kind: "usages", subject: null, title: "", usages: [], unreadable: [] }); },
   };
 }

@@ -14,12 +14,15 @@ export interface McpEditsService {
    *  tool started its work), by default the one open at the call. Once another is open it reads and writes nothing
    *  more and rejects. */
   edit(title: string, change: (read: (path: string) => Promise<string | null>) => Promise<{ path: string; text: string | null }[]>, follow?: (undoing: boolean) => Promise<void>, startedIn?: string | null): Promise<boolean>;
-  /** Like `edit`, resolving with the edit's id (null: nothing changed), for `undoEdit`. */
-  editRecord?(title: string, change: (read: (path: string) => Promise<string | null>) => Promise<{ path: string; text: string | null }[]>, follow?: (undoing: boolean) => Promise<void>, startedIn?: string | null): Promise<number | null>;
+  /** Like `edit`, resolving with the edit's id (null: nothing changed), for `undoEdit`. `held`: files whose unsaved
+   *  editors hold the change themselves (EditorInstance.live): their unsaved changes don't refuse it, and it never
+   *  writes them. */
+  editRecord?(title: string, change: (read: (path: string) => Promise<string | null>) => Promise<{ path: string; text: string | null }[]>, follow?: (undoing: boolean) => Promise<void>, startedIn?: string | null, opts?: { held?: readonly string[] }): Promise<number | null>;
   /** The newest edit's id (the one an undo takes back), null for none. */
   newest?(): number | null;
-  /** Takes back edit `id` while it is the newest; its title, or null (nothing undone) when another edit is the newest. */
-  undoEdit?(id: number): Promise<string | null>;
+  /** Takes back edit `id` while it is the newest; its title, or null (nothing undone) when another edit is the newest.
+   *  `held` as for editRecord. */
+  undoEdit?(id: number, opts?: { held?: readonly string[] }): Promise<string | null>;
 }
 
 export const MCP_EDITS_SERVICE = "w3.mcpEdits";

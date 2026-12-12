@@ -1,4 +1,4 @@
-import type { Disposable, EditorContribution, EditorDocument, EditorInstance, EditorProvider, FilesReplace, MenuItem, ReplaceWork } from "../extensions/api";
+import type { Disposable, EditorContribution, EditorDocument, EditorInstance, EditorProvider, FilesReplace, LiveModel, MenuItem, ReplaceWork } from "../extensions/api";
 import { disposable, errorView, Emitter, globMatch, h } from "./dom";
 import { closeInOrder, tabsToClose, type CloseMode } from "./tabclose";
 import { graphicsModeReopens, keptView } from "./tabmemory";
@@ -14,6 +14,8 @@ export interface WorkspaceUndo {
   live(): boolean;
   /** Takes it back; reports its own failure. */
   undo(): Promise<unknown>;
+  /** Files whose editors hold a step of it: `live` checks those itself, so their changes don't end it. */
+  editors?: readonly string[];
 }
 
 interface Tab {
@@ -330,6 +332,15 @@ export class EditorService {
     return this.tabs.map((t) => t.path);
   }
 
+  /** The unsaved state of the one unsaved editor of `path` (EditorInstance.live); null for none, several, or one
+   *  without it. */
+  live(path: string): LiveModel | null {
+    const key = this.key(path);
+    const unsaved = this.tabs.filter((t) => this.key(t.path) === key && this.unsaved(t));
+    if (unsaved.length !== 1) return null;
+    try { return unsaved[0].instance?.live?.() ?? null; } catch (e) { console.error(`the unsaved state of ${path}:`, e); return null; }
+  }
+
   isDirty(path: string): boolean {
     const key = this.key(path);
     return this.tabs.some((t) => this.key(t.path) === key && this.unsaved(t));
@@ -473,7 +484,9 @@ export class EditorService {
       writeBytes: (bytes) => this.ownWrite(tab, () => this.io.writeBytes(path, bytes)),
       setDirty: (d) => {
         // An editor's own change is the newest action now: Undo there takes it back, not the workspace step.
-        if (d && this.workspaceStep && !this.viewOnly(tab)) { this.workspaceStep = null; this.showActions(); }
+        // One whose editor holds a step of the workspace step checks that editor itself (WorkspaceUndo.editors).
+        const owned = this.workspaceStep?.editors?.some((p) => this.key(p) === this.key(tab.path));
+        if (d && this.workspaceStep && !this.viewOnly(tab) && !owned) { this.workspaceStep = null; this.showActions(); }
         tab.dirty = d;
         tab.tabEl.classList.toggle("dirty", d);
         if (d) tab.edits++;

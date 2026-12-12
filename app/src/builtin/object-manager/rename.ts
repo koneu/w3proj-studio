@@ -6,13 +6,16 @@
 // JSON is changed in place (lib/formats/jsonsplice: only the changed strings are written; everything else stays byte for
 // byte), the triggers through the backend's own trigger writer (only changed files). In a campaign project the campaign's
 // own object data and every chapter map kept unpacked under maps/<dir>/ are read and changed the same way, all in the one
-// edit. Nothing is written while an editor has unsaved changes (the command asks to save exactly those first; the edit
-// log refuses otherwise), a file kept raw, a script outside map/ or a packed chapter map that would need a change (or
-// can't be looked into) refuses the whole rename and the preview lists exactly those files, and what only mentions the
-// subject as text (a string, a comment, a tooltip, a file no kind reads) stays as it is and is listed as not changed. A
-// preview in the Usages view comes first.
+// edit. An editor with unsaved changes whose state can take the change (a text editor, the Object Editor, the Trigger
+// Editor: EditorInstance.live) is read and changed instead of its file, as one undo step of its own, and stays unsaved;
+// the edit log leaves its file alone, and Undo takes back the files and those steps together. Any other unsaved editor
+// is saved first, after the command asked about exactly those. A file kept raw or a script outside map/ that would need
+// a change refuses the whole rename and the preview lists exactly those files; a chapter map kept packed can't be
+// looked into (it was kept packed because it can't be unpacked whole), so it is left out and named. What only mentions
+// the subject as text (a string, a comment, a tooltip, a file no kind reads) stays as it is and is listed as not
+// changed. A preview in the Usages view comes first.
 
-import type { Disposable, W3Api } from "../../extensions/api";
+import type { Disposable, LiveModel, LiveStep, W3Api } from "../../extensions/api";
 import { MCP_EDITS_SERVICE, OBJECTS_SERVICE, type McpEditsService, type ObjectsService } from "../../extensions/services";
 import { readTextFile } from "../../lib/formats/wts";
 import { orNullIfMissing } from "../../lib/oserror";
@@ -48,8 +51,16 @@ export interface RenameEnv {
  *  file, or the raw file's decoded JSON). */
 interface Doc { path: string; rel: string; json: unknown; splice: SpliceDoc | null; was: string }
 
-/** A file that keeps the rename from being done, and why: kept raw, outside map/, a packed chapter map. */
+/** A file that keeps the rename from being done, and why: kept raw, outside map/. */
 export interface Blocker { path: string; why: string }
+
+/** The editors with unsaved changes whose state the rename reads and changes instead of their files (LiveModel), by
+ *  their path in lower case. */
+export type LiveEditors = ReadonlyMap<string, LiveModel>;
+
+/** An editor's state the rename read: `was`, its JSON as read (the editor must still have it when the change goes in);
+ *  `state`, the copy the rename changes. */
+export interface LiveUse { path: string; model: LiveModel; was: string; state: unknown }
 
 /** What a rename would do: the references (by kind, for the preview), what it leaves, the files it writes; or why it
  *  can't be done. `key` tells whether the files are still as the preview read them. */
@@ -60,6 +71,10 @@ export interface RenamePlan {
   writes: { path: string; text: string | null }[];
   /** The files that change as the user knows them: an object kind's flat file for the object folders' files written. */
   shown: string[];
+  /** The editors whose unsaved state changes instead of their files. */
+  live: LiveUse[];
+  /** What the rename can't look into, and so doesn't change: a campaign's chapter maps kept packed. */
+  unsearched: string[];
   key: string;
 }
 
@@ -93,7 +108,14 @@ interface ScopeRead {
   triggersWere: string;
   /** The script files as read, by project path. */
   scriptsWere: Map<string, string>;
+  /** The Trigger Editor's unsaved state, read instead of the trigger files. */
+  liveTriggers: LiveUse | null;
 }
+
+/** An open editor of `kind` with unsaved changes on `path`, its state read once per plan (every read of it in the plan
+ *  gets the same copy); null for none. */
+type LiveRead = (path: string, kind: LiveModel["kind"]) => LiveUse | null;
+const noLive: LiveRead = () => null;
 
 /** The chapter maps of a campaign project kept unpacked under maps/<dir>/ (each a project: its w3proj.toml). */
 function chapterDirs(files: readonly string[]): string[] {
@@ -102,7 +124,7 @@ function chapterDirs(files: readonly string[]): string[] {
 
 /** Reads a map project's referencing files: object data, placed objects, the map info, the triggers, the scripts. Throws,
  *  naming it, when a file that is there can't be read (its references can't be told). */
-async function readScope(w3: W3Api, read: (path: string) => Promise<string | null>, scope: Scope, env: RenameEnv, stillHere: () => void): Promise<ScopeRead> {
+async function readScope(w3: W3Api, read: (path: string) => Promise<string | null>, scope: Scope, env: RenameEnv, stillHere: () => void, liveRead: LiveRead): Promise<ScopeRead> {
   const { base } = scope;
   const listed = (p: string) => scope.files.find((f) => lower(f) === lower(p));
   /** A map file by its name under map/ ("war3map.w3u"): its JSON form, else the raw file (read only), else null. */
@@ -129,6 +151,15 @@ async function readScope(w3: W3Api, read: (path: string) => Promise<string | nul
   const kinds: UsageSources["kinds"] = [];
   for (const [ext, label] of OBJECT_KINDS) {
     const objects: UsageSources["kinds"][number]["objects"] = [];
+    // An Object Editor with unsaved changes holds the kind (its Skin file merged in): its objects, not the files.
+    const editor = liveRead(`${base}map/${scope.prefix}.${ext}.json`, "objects");
+    if (editor) {
+      const f = editor.state as { original?: unknown; custom?: unknown };
+      if (!Array.isArray(f?.custom) || !Array.isArray(f.original)) throw new Error(`Not changed: the editor of ${editor.path} holds no object lists, so the references in it can't be told.`);
+      objects.push(...(f.original as typeof objects), ...(f.custom as typeof objects));
+      kinds.push({ ext, label, objects });
+      continue;
+    }
     for (const name of [`${scope.prefix}.${ext}`, `${scope.prefix}Skin.${ext}`]) {
       const d = await docOf(name);
       if (!d) continue;
@@ -159,7 +190,19 @@ async function readScope(w3: W3Api, read: (path: string) => Promise<string | nul
   let triggers: TriggerFile | null = null, custom: CustomTextFile | null = null;
   let layout: ProjectTriggers | null = null;
   const readLayout = () => (base ? w3.backend.invoke<ProjectTriggers | null>("triggers_read", { root: scope.root }) : w3.workspace.readTriggers());
-  if (wtg && lower(wtg) === TRIGGERS_ROOT) {
+  // A Trigger Editor with unsaved changes holds the triggers and their texts: its state, not the files (which are still
+  // read for the map's language and whose script it is).
+  const liveTriggers = wtg ? liveRead(base + (lower(wtg) === TRIGGERS_ROOT ? TRIGGERS_DIR : wtg), "triggers") : null;
+  if (liveTriggers) {
+    const s = liveTriggers.state as { file?: TriggerFile; custom?: CustomTextFile } | null;
+    if (!Array.isArray(s?.file?.items) || !Array.isArray(s.file.variables) || !s.custom) throw new Error(`Not changed: the Trigger Editor holds no triggers as this reads them, so the references in them can't be told.`);
+    triggers = s.file;
+    custom = s.custom;
+    if (lower(wtg!) === TRIGGERS_ROOT) {
+      layout = await readLayout();
+      if (!layout) throw new Error(`Not changed: ${base}${TRIGGERS_DIR}/ can't be read, so whose the map script is can't be told.`);
+    }
+  } else if (wtg && lower(wtg) === TRIGGERS_ROOT) {
     layout = await readLayout();
     if (!layout) throw new Error(`Not changed: ${base}${TRIGGERS_DIR}/ can't be read, so the references in the triggers can't be told.`);
     triggers = structuredClone(layout.file);
@@ -208,15 +251,32 @@ async function readScope(w3: W3Api, read: (path: string) => Promise<string | nul
     language: layout?.language ?? "jass",
     holdsIds: env.holdsIds,
   };
-  return { scope, docs, sources, layout, wtg, custom, triggersWere, scriptsWere };
+  return { scope, docs, sources, layout, wtg, custom, triggersWere, scriptsWere, liveTriggers };
 }
 
 /** Reads the map's referencing files (through `read`, the edit log's reader inside the edit) and renames the subject in
  *  them: the plan. In a campaign project: the campaign's own object data and its chapter maps kept unpacked under
  *  maps/. Throws, naming the reason, when it can't be done (nothing written then); RenameBlocked when files it can't
  *  change or look into keep it from being done. */
-export async function planRename(w3: W3Api, read: (path: string) => Promise<string | null>, subject: RenameSubject, to: string, env: RenameEnv): Promise<RenamePlan> {
+export async function planRename(w3: W3Api, diskRead: (path: string) => Promise<string | null>, subject: RenameSubject, to: string, env: RenameEnv, live: LiveEditors = new Map()): Promise<RenamePlan> {
   const root = requireMap(w3, "rename in").root;
+  // The open editors' unsaved state, each read once: a text editor's file is read from it (wherever the rename reads
+  // that file), its change goes into it instead of the file.
+  const uses = new Map<string, LiveUse>();
+  const liveRead: LiveRead = (path, kind) => {
+    const key = lower(path), model = live.get(key);
+    if (!model || model.kind !== kind) return null;
+    let u = uses.get(key);
+    if (!u) {
+      const state = model.read();
+      uses.set(key, (u = { path, model, was: JSON.stringify(state), state }));
+    }
+    return u;
+  };
+  const read = async (path: string) => {
+    const u = liveRead(path, "text");
+    return u ? u.state as string : diskRead(path);
+  };
   await w3.workspace.filesReady();
   const files = w3.workspace.files().map((f) => f.path);
   const stillHere = () => { if (w3.workspace.project()?.root !== root) throw new Error("Not changed: another project was opened meanwhile."); };
@@ -231,7 +291,7 @@ export async function planRename(w3: W3Api, read: (path: string) => Promise<stri
     }
   }
   const reads: ScopeRead[] = [];
-  for (const scope of scopes) reads.push(await readScope(w3, read, scope, env, stillHere));
+  for (const scope of scopes) reads.push(await readScope(w3, read, scope, env, stillHere, liveRead));
   const own = reads[0];
 
   // Allowed? Checked against the map (and a campaign's chapters) as it is now.
@@ -288,7 +348,8 @@ export async function planRename(w3: W3Api, read: (path: string) => Promise<stri
     }
     writes.push(...await folders.writes());
     const s = r.sources;
-    if (JSON.stringify([s.triggers, s.custom]) !== r.triggersWere) {
+    // A Trigger Editor's state (LiveUse.state holds the same objects) takes the change itself: its save writes it.
+    if (!r.liveTriggers && JSON.stringify([s.triggers, s.custom]) !== r.triggersWere) {
       if (!r.layout) blockers.push({ path: base + (r.wtg ?? WTG_RAW), why: `is kept raw in this project${s.custom ? ` (with ${base}${WCT_RAW})` : ""} and refers to it` });
       else {
         const save = { file: s.triggers!, custom: r.custom!, stored: r.layout.stored };
@@ -304,8 +365,20 @@ export async function planRename(w3: W3Api, read: (path: string) => Promise<stri
       shown.push(f.path);
     }
   }
-  // A packed chapter map can't be looked into: whether it refers to the object can't be told.
-  if (campaign) for (const f of files) if (PACKED_CHAPTER.test(f)) blockers.push({ path: f, why: "is a chapter map kept packed, which this can't look into (unpack it under maps/ in the Campaign Editor)" });
+  // A text editor's file takes its change in the editor instead (it was read from there); one that wasn't read from
+  // there (the trigger plan's files) can't, so nothing is changed.
+  for (let i = writes.length - 1; i >= 0; i--) {
+    const w = writes[i], m = live.get(lower(w.path));
+    if (!m) continue;
+    const u = uses.get(lower(w.path));
+    if (!u || m.kind !== "text" || w.text === null) throw cant(w.path, "has unsaved changes in its editor, which this can't change there");
+    u.state = w.text;
+    writes.splice(i, 1);
+  }
+  const changedLive = [...uses.values()].filter((u) => JSON.stringify(u.state) !== u.was);
+  // A chapter map kept packed can't be looked into without unpacking it, which these maps can't be (not all of their
+  // files can be named, so they can't be packed back as they were): the rename goes on without them and says so.
+  const unsearched = campaign ? files.filter((f) => PACKED_CHAPTER.test(f)) : [];
   stillHere();
 
   // Mentions in files no kind reads as references: listed, never changed.
@@ -328,8 +401,8 @@ export async function planRename(w3: W3Api, read: (path: string) => Promise<stri
     const what = subject.kind === "object" ? `${subject.id} can't get its new id` : `${subject.name} can't be renamed`;
     throw new RenameBlocked(`Not changed: ${blockers.map((b) => `${b.path} ${b.why}`).join("; ")}, so ${what} everywhere.`, title, usages, left, blockers);
   }
-  const key = JSON.stringify({ u: usages.map((u) => [u.label, u.count]), l: left.map((u) => [u.label, u.count]), w: writes.map((w) => w.path) });
-  return { title, usages, left, writes, shown, key };
+  const key = JSON.stringify({ u: usages.map((u) => [u.label, u.count]), l: left.map((u) => [u.label, u.count]), w: writes.map((w) => w.path), e: changedLive.map((u) => u.path), n: unsearched });
+  return { title, usages, left, writes, shown: shown.filter((p) => !live.has(lower(p))), live: changedLive, unsearched, key };
 }
 
 /** In a campaign project: the usages of each object in its chapter maps kept unpacked under maps/ (their saved files),
@@ -347,7 +420,7 @@ export async function chapterUsages(w3: W3Api, ids: readonly string[], nameOf: (
     const base = `maps/${dir}/`;
     let r: ScopeRead;
     try {
-      r = await readScope(w3, read, { base, dir, root: joinPath(root, "maps", dir), prefix: "war3map", files: files.filter((f) => lower(f).startsWith(lower(base))).map((f) => f.slice(base.length)) }, env, stillHere);
+      r = await readScope(w3, read, { base, dir, root: joinPath(root, "maps", dir), prefix: "war3map", files: files.filter((f) => lower(f).startsWith(lower(base))).map((f) => f.slice(base.length)) }, env, stillHere, noLive);
     } catch (e) {
       stillHere();
       out.unreadable.push(`${base} (${(e as Error)?.message ?? e})`);
@@ -557,21 +630,51 @@ async function customIds(w3: W3Api): Promise<{ id: string; ext: string; label: s
 
 /** What the Usages view shows of a plan: the references that change, what stays, and the files that keep it from being
  *  done (a refused rename's). */
-export interface RenamePreview { title: string; usages: Usage[]; left: Usage[]; blockers?: Blocker[] }
+export interface RenamePreview { title: string; usages: Usage[]; left: Usage[]; blockers?: Blocker[]; unsearched?: string[] }
 
-/** Before a rename: the editors with unsaved changes (other than view state) are saved, after the user agreed for
- *  exactly those files; the rename reads and writes the saved files and never writes behind an open editor's back.
- *  False when the user said no; throws when a file still has unsaved changes after its save. */
-export async function saveFirst(w3: W3Api, title: string): Promise<boolean> {
+const LAYOUT_OR_RAW_TRIGGERS = /^map\/(triggers\/|war3map\.(wtg|wct)$)/i;
+const OBJECT_FILE = /^map\/war3(map|campaign)\.w3[utbdahq]\.json$/i;
+
+/** Whether the rename can take its change into the unsaved state `m` of the editor of `path` (a project path) instead
+ *  of the file: a text editor on a file it reads as text (not the trigger files, which it reads through the backend,
+ *  nor a script outside map/, which it never changes), the Object Editor of a kind's object file, the Trigger Editor. */
+export function takesLive(path: string, m: LiveModel | null, others: readonly LiveModel[] = []): boolean {
+  if (!m) return false;
+  const p = path.replace(/\\/g, "/");
+  // A chapter map's files under maps/<dir>/ in a campaign project are its own map/ folder.
+  const rel = p.replace(/^maps\/[^/]+\//i, "");
+  if (m.kind === "text") {
+    if (LAYOUT_OR_RAW_TRIGGERS.test(rel) || (SCRIPT.test(p) && !/^map\//i.test(rel))) return false;
+    // A file another such editor holds (an Object Editor's Skin file) would be read from that one.
+    return !others.some((o) => o !== m && o.paths.some((q) => lower(q) === lower(p)));
+  }
+  if (m.kind === "objects") return OBJECT_FILE.test(rel);
+  return m.kind === "triggers" && p === rel && /^map\/(triggers|war3map\.wtg)$/i.test(p);
+}
+
+/** Before a rename: the editors with unsaved changes (other than view state). Those whose state it can change instead
+ *  of their files (takesLive) stay as they are; the others are saved, after the user agreed for exactly those files
+ *  (the rename reads and writes the saved files and never writes behind such an editor's back). The editors it changes
+ *  in place, by path; null when the user said no; throws when a file still has unsaved changes after its save. */
+export async function saveFirst(w3: W3Api, title: string): Promise<Map<string, LiveModel> | null> {
   if (w3.editors.unsavedPaths().length) await w3.editors.saveViewOnly();
-  const unsaved = w3.editors.unsavedPaths();
-  if (!unsaved.length) return true;
-  const answer = await w3.window.showWarning(`${title}: ${unsaved.join(", ")} ${unsaved.length === 1 ? "has" : "have"} unsaved changes in the editor. The rename reads and changes the saved files: save ${unsaved.length === 1 ? "it" : "them"} first?`, "Save and Continue", "Cancel");
-  if (answer !== "Save and Continue") return false;
-  for (const p of unsaved) await w3.editors.save(p);
-  const still = w3.editors.unsavedPaths();
-  if (still.length) throw new Error(`Not changed: ${still.join(", ")} still ${still.length === 1 ? "has" : "have"} unsaved changes in the editor.`);
-  return true;
+  const sort = () => {
+    const unsaved = w3.editors.unsavedPaths();
+    const models = unsaved.map((p) => w3.editors.live(p));
+    const found = models.filter((m): m is LiveModel => !!m);
+    const live = new Map<string, LiveModel>(), rest: string[] = [];
+    unsaved.forEach((p, i) => { if (takesLive(p, models[i], found)) live.set(lower(p), models[i]!); else rest.push(p); });
+    return { live, rest };
+  };
+  const { rest } = sort();
+  if (rest.length) {
+    const answer = await w3.window.showWarning(`${title}: ${rest.join(", ")} ${rest.length === 1 ? "has" : "have"} unsaved changes in an editor the rename can't change: save ${rest.length === 1 ? "it" : "them"} first?`, "Save and Continue", "Cancel");
+    if (answer !== "Save and Continue") return null;
+    for (const p of rest) await w3.editors.save(p);
+  }
+  const now = sort();
+  if (now.rest.length) throw new Error(`Not changed: ${now.rest.join(", ")} still ${now.rest.length === 1 ? "has" : "have"} unsaved changes in the editor.`);
+  return now.live;
 }
 
 const count = (list: readonly Usage[]) => list.reduce((n, u) => n + u.count, 0);
@@ -582,14 +685,16 @@ export function registerRename(w3: W3Api, preview: (p: RenamePreview | null) => 
   let running = false;
 
   /** Asks, shows the preview, applies. The plan's summary, or null when it was cancelled. */
-  const rename = async (subject: RenameSubject, to: string): Promise<{ references: number; places: number; files: string[]; left: number } | null> => {
+  const rename = async (subject: RenameSubject, to: string): Promise<{ references: number; places: number; files: string[]; left: number; editors: string[]; unsearched: string[] } | null> => {
     if (running) throw new Error("A rename is under way: wait for it to end.");
     running = true;
     try {
       const root = requireMap(w3, "rename in").root;
-      // The edit log refuses while anything is unsaved: asked before the preview, naming the files.
+      // Editors whose unsaved state can't take the change are asked about before the preview, naming the files; the
+      // others take it in their state.
       const what = subject.kind === "object" ? `Change Object Id ${subject.id}` : `Rename Variable ${subject.name}`;
-      if (!(await saveFirst(w3, what))) return null;
+      const live = await saveFirst(w3, what);
+      if (!live) return null;
       if (w3.workspace.project()?.root !== root) throw new Error("Not changed: another project was opened meanwhile.");
       const env = await gameEnv(w3);
       const disk = (path: string) => readTextFile(w3.workspace, path).catch((e) => {
@@ -598,18 +703,22 @@ export function registerRename(w3: W3Api, preview: (p: RenamePreview | null) => 
       });
       let plan: RenamePlan;
       try {
-        plan = await w3.window.withProgress("Finding what changes…", () => planRename(w3, disk, subject, to, env));
+        plan = await w3.window.withProgress("Finding what changes…", () => planRename(w3, disk, subject, to, env, live));
       } catch (e) {
         // Refused for files it can't change: the preview lists what it would change and exactly those files.
         if (e instanceof RenameBlocked && w3.workspace.project()?.root === root) await preview({ title: `${e.title} (refused)`, usages: e.usages, left: e.left, blockers: e.blockers });
         throw e;
       }
       if (w3.workspace.project()?.root !== root) throw new Error("Not changed: another project was opened meanwhile.");
-      await preview({ title: `${plan.title} (preview)`, usages: plan.usages, left: plan.left });
+      await preview({ title: `${plan.title} (preview)`, usages: plan.usages, left: plan.left, unsearched: plan.unsearched });
       const n = count(plan.usages), stays = count(plan.left);
-      const text = `${plan.title}: ${plural(n, "reference")} in ${plural(plan.usages.length, "place")} change, in ${plural(plan.shown.length, "file")} (the Usages view lists them)`
+      const editorsSaid = plan.live.length ? ` and in the unsaved ${plan.live.length === 1 ? "editor" : "editors"} of ${plan.live.map((u) => u.path).join(", ")} (${plan.live.length === 1 ? "it stays" : "they stay"} unsaved)` : "";
+      const unsearchedSaid = plan.unsearched.length
+        ? ` Not searched and not changed: ${plan.unsearched.join(", ")} (${plan.unsearched.length === 1 ? "a chapter map" : "chapter maps"} kept packed; a reference there keeps the old ${subject.kind === "object" ? "id" : "name"}).`
+        : "";
+      const text = `${plan.title}: ${plural(n, "reference")} in ${plural(plan.usages.length, "place")} change, in ${plural(plan.shown.length, "file")}${editorsSaid} (the Usages view lists them)`
         + (stays ? `; ${plural(stays, "mention")} as text (in a string, a comment, a tooltip) ${stays === 1 ? "stays" : "stay"} as ${stays === 1 ? "it is" : "they are"}` : "")
-        + ". Change it?";
+        + `.${unsearchedSaid} Change it?`;
       const answer = await w3.window.showWarning(text, "Change", "Cancel");
       if (answer !== "Change") return null;
       if (w3.workspace.project()?.root !== root) throw new Error("Not changed: another project was opened meanwhile.");
@@ -629,31 +738,69 @@ export function registerRename(w3: W3Api, preview: (p: RenamePreview | null) => 
         for (const p of paths) if ((await w3.editors.reopen(p)) > 0) kept.push(p);
         if (kept.length) void w3.window.showWarning(`${kept.join(", ")} kept ${kept.length === 1 ? "its" : "their"} undo history through "${plan.title}": an undo there can bring back the old ${subject.kind === "object" ? "id" : "name"}.`);
       };
-      const id = await editIt(plan.title, async (read) => {
+      // The editors that keep their unsaved state through the edit (the change goes into theirs): never written.
+      const held = [...live.values()].flatMap((m) => m.paths);
+      if (held.length && !edits.editRecord) throw new Error("Not changed: this edit log can't leave unsaved editors as they are. Save them first.");
+      /** The changes the open editors took (each one undo step of theirs). */
+      const steps: { path: string; step: LiveStep }[] = [];
+      /** The editors handed on are still the unsaved ones of their files: one saved or closed meanwhile would leave its
+       *  file with the old name (saved: its file is read instead; closed: its unsaved state is gone). */
+      const stillLive = () => {
+        const gone = [...live.values()].filter((m) => w3.editors.live(m.paths[0]) !== m).map((m) => m.paths[0]);
+        if (gone.length) throw new Error(`Not changed: ${gone.join(", ")} ${gone.length === 1 ? "was" : "were"} saved or closed while this was worked out. Try again.`);
+      };
+      const change: Parameters<McpEditsService["edit"]>[1] = async (read) => {
         if (w3.workspace.project()?.root !== root) throw new Error("Not changed: another project was opened meanwhile.");
-        // Worked out again from the files as they are now: what was previewed must still be what happens.
-        const now = await planRename(w3, read, subject, to, env);
+        stillLive();
+        // Worked out again from the files and editors as they are now: what was previewed must still be what happens.
+        const now = await planRename(w3, read, subject, to, env, live);
         if (now.key !== plan.key) throw new Error("Not changed: the map changed after the preview. Run it again to see what changes now.");
+        // The editors still hold what this was worked out from (nothing awaited from here to their change).
+        stillLive();
+        const edited = now.live.filter((u) => JSON.stringify(u.model.read()) !== u.was);
+        if (edited.length) throw new Error(`Not changed: ${edited.map((u) => u.path).join(", ")} ${edited.length === 1 ? "was" : "were"} edited while this was worked out. Try again.`);
+        for (const u of now.live) steps.push({ path: u.path, step: u.model.apply(u.state, plan.title) });
         written = now.shown;
         return now.writes;
-      }, async () => { await reopen(); });
-      if (id === null) { void w3.window.showInfo("Nothing to change."); return { references: 0, places: 0, files: [], left: count(plan.left) }; }
+      };
+      let id: number | null;
+      try {
+        id = held.length ? await edits.editRecord!(plan.title, change, async () => { await reopen(); }, undefined, { held }) : await editIt(plan.title, change, async () => { await reopen(); });
+      } catch (e) {
+        // The files weren't written: the editors' change goes too.
+        const kept = [...steps].reverse().filter((s) => !s.step.undo()).map((s) => s.path);
+        if (kept.length) throw new Error(`${(e as Error)?.message ?? e} ${kept.join(", ")} ${kept.length === 1 ? "was" : "were"} edited meanwhile and ${kept.length === 1 ? "keeps" : "keep"} the change, unsaved: Undo there takes it back.`);
+        throw e;
+      }
+      if (id === null && !steps.length) { void w3.window.showInfo("Nothing to change."); return { references: 0, places: 0, files: [], left: count(plan.left), editors: [], unsearched: plan.unsearched }; }
+      const editorPaths = steps.map((s) => s.path);
       let offer: Disposable | null = null;
+      /** The editors' steps can still be taken back (each is its editor's newest). */
+      const editorsUndoable = () => steps.every((s) => s.step.undoable());
       const undo = async () => {
         offer?.dispose();
-        if (id < 0 || !edits.undoEdit) { await w3.commands.execute("w3.mcp.undo"); return; }
-        const undone = await edits.undoEdit(id);
-        void w3.window.showInfo(undone ? `Undone: ${undone}` : `"${plan.title}" can't be undone here: another edit came after it.`);
+        const stuck = steps.filter((s) => !s.step.undoable());
+        if (stuck.length) { void w3.window.showWarning(`"${plan.title}" can't be undone here: ${stuck.map((s) => s.path).join(", ")} ${stuck.length === 1 ? "was" : "were"} edited after it (Undo there takes back the editor's own steps).`); return; }
+        if (id !== null) {
+          if (id < 0 || !edits.undoEdit) { await w3.commands.execute("w3.mcp.undo"); return; }
+          const undone = await edits.undoEdit(id, { held });
+          if (!undone) { void w3.window.showInfo(`"${plan.title}" can't be undone here: another edit came after it.`); return; }
+        }
+        // The files are back: the editors' change goes too, newest first.
+        const left = [...steps].reverse().filter((s) => !s.step.undo());
+        if (left.length) void w3.window.showWarning(`"${plan.title}": the files are back, but ${left.map((s) => s.path).join(", ")} ${left.length === 1 ? "was" : "were"} edited meanwhile and ${left.length === 1 ? "keeps" : "keep"} the new ${subject.kind === "object" ? "id" : "name"}.`);
+        else void w3.window.showInfo(`Undone: ${plan.title}`);
       };
       const reported = () => undo().catch(fail);
-      if (id >= 0 && edits.newest) {
-        const newest = edits.newest.bind(edits);
-        offer = w3.editors.offerUndo({ label: plan.title, live: () => w3.workspace.project()?.root === root && newest() === id, undo: reported });
+      if (id === null || (id >= 0 && edits.newest)) {
+        const newest = edits.newest?.bind(edits);
+        offer = w3.editors.offerUndo({ label: plan.title, live: () => w3.workspace.project()?.root === root && (id === null || newest?.() === id) && editorsUndoable(), undo: reported, editors: editorPaths });
       }
-      await preview({ title: `${plan.title}: done`, usages: plan.usages, left: plan.left });
-      void w3.window.showInfo(`${plan.title}: ${plural(n, "reference")} changed in ${plural(written.length, "file")}. Ctrl+Z takes it back.`, "Undo")
+      await preview({ title: `${plan.title}: done`, usages: plan.usages, left: plan.left, unsearched: plan.unsearched });
+      const inEditors = editorPaths.length ? ` and in the unsaved ${editorPaths.length === 1 ? "editor" : "editors"} of ${editorPaths.join(", ")} (save ${editorPaths.length === 1 ? "it" : "them"} to keep it)` : "";
+      void w3.window.showInfo(`${plan.title}: ${plural(n, "reference")} changed in ${plural(written.length, "file")}${inEditors}. Ctrl+Z takes it back.${unsearchedSaid}`, "Undo")
         .then((a) => { if (a === "Undo") void reported(); });
-      return { references: n, places: plan.usages.length, files: written, left: stays };
+      return { references: n, places: plan.usages.length, files: written, left: stays, editors: editorPaths, unsearched: plan.unsearched };
     } finally {
       running = false;
     }

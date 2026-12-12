@@ -244,9 +244,9 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     }),
     w3.services.provide<McpEditsService>(MCP_EDITS_SERVICE, {
       edit: (title, change, follow, startedIn) => log.edit(title, change, follow, startedIn),
-      editRecord: (title, change, follow, startedIn) => log.editRecord(title, change, follow, startedIn),
+      editRecord: (title, change, follow, startedIn, opts) => log.editRecord(title, change, follow, startedIn, opts),
       newest: () => log.newest(),
-      undoEdit: (id) => log.undo(id),
+      undoEdit: (id, opts) => log.undo(id, opts),
     }),
     w3.workspace.onDidChange(() => {
       const now = projectOpening(w3.workspace.project());

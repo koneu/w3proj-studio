@@ -1,5 +1,5 @@
 import { Listeners } from "../../lib/listeners";
-import { defaultKeymap, history, historyKeymap, indentWithTab, redo, undo } from "@codemirror/commands";
+import { defaultKeymap, history, historyKeymap, indentWithTab, isolateHistory, redo, undo, undoDepth } from "@codemirror/commands";
 import { json } from "@codemirror/lang-json";
 import { bracketMatching, foldGutter, indentOnInput, StreamLanguage, syntaxHighlighting, defaultHighlightStyle } from "@codemirror/language";
 import { lua } from "@codemirror/legacy-modes/mode/lua";
@@ -8,7 +8,7 @@ import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
 import { EditorState, type Extension } from "@codemirror/state";
 import { oneDark } from "@codemirror/theme-one-dark";
 import { drawSelection, EditorView, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers } from "@codemirror/view";
-import type { ExtensionContext, W3Api } from "../../extensions/api";
+import type { ExtensionContext, LiveModel, W3Api } from "../../extensions/api";
 import { CODE_EDITOR_SERVICE, JASS_ENV_SERVICE, type JassEnvService, type CodeEditorOptions, type CodeEditorService, type CompletionItem, type CompletionProvider, type CompletionRequest, type FileLanguage } from "../../extensions/services";
 import { checkJass, envWithout } from "../../lib/jass/check";
 import { checkLua } from "../../lib/lua/check";
@@ -293,6 +293,23 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const onScroll = () => { if (view.scrollDOM.clientHeight > 0) topLine = topLineOf(view); };
         view.scrollDOM.addEventListener("scroll", onScroll);
         if (lint) { el.append(problems); lint.start(view); }
+        let disposed = false;
+        // The unsaved text as a save would write it, for a rename across the map (one object for the editor's life: who
+        // holds it can tell this editor from one opened later): its change is one undo step of its own (never merged
+        // with what was typed just before), and the tab stays unsaved.
+        const liveModel: LiveModel = {
+          kind: "text",
+          paths: [doc.path],
+          read: () => codec.store(view.state.sliceDoc(), stored),
+          apply: (state) => {
+            if (typeof state !== "string" || disposed) throw new Error(`${doc.path}: the text editor can't take this.`);
+            const change = docChangeBetween(view.state.sliceDoc(), codec.show(state), eol);
+            if (change) view.dispatch({ changes: change, annotations: isolateHistory.of("full") });
+            const after = view.state.sliceDoc();
+            const undoable = () => !disposed && !!change && view.state.sliceDoc() === after && undoDepth(view.state) > 0;
+            return { undoable, undo: () => (undoable() ? (undo(view), true) : false) };
+          },
+        };
         return {
           viewState: (): TextViewState => ({ anchor: view.state.selection.main.anchor, head: view.state.selection.main.head, top: topLine }),
           undo: () => { undo(view); },
@@ -317,6 +334,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           },
           backup: () => (doc.readOnly ? null : view.state.sliceDoc()),
           restoreBackup: (text: string) => { view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } }); },
+          live: () => (doc.readOnly || disposed ? null : liveModel),
           async save() {
             if (doc.readOnly) return;
             const t = view.state.sliceDoc();
@@ -345,6 +363,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           },
           focus: () => view.focus(),
           dispose: () => {
+            disposed = true;
             if (openViews.get(doc.path) === view) { openViews.delete(doc.path); textChanges.fire(doc.path); }
             view.scrollDOM.removeEventListener("scroll", onScroll);
             lint?.stop();

@@ -3282,9 +3282,11 @@ async function findUsages(page, found) {
 /** Rename across the map: Change Object Id gives a custom unit a new id and every reference follows (a trigger's custom
  *  text and the script header, a script file, another unit's trained list, the placed units), a mention in a comment and
  *  a tooltip stays and is listed as not changed; Rename Variable does the same for a variable; refused ones say why and
- *  write nothing (a taken id, a hero's case, a taken name); an editor with unsaved changes is asked about (declined:
- *  nothing written; agreed: saved through its editor, then renamed); the problems are those of before; undoing both
- *  puts every file of map/ back byte for byte. */
+ *  write nothing (a taken id, a hero's case, a taken name); the problems are those of before; undoing both puts every
+ *  file of map/ back byte for byte. Unsaved changes in the Object Editor, the Trigger Editor and a text editor on a
+ *  script take the rename in their state without a question and stay unsaved, their files untouched, and one Undo takes
+ *  back files and editors; an unsaved editor the rename can't change (a text editor on a trigger folder file) is asked
+ *  about (declined: nothing written; agreed: saved through its editor, then renamed). */
 async function renameAcrossMap(page, found) {
   const fail = (what) => found.push(`rename across the map: ${what}`);
   try {
@@ -3294,7 +3296,7 @@ async function renameAcrossMap(page, found) {
     const text = (rel) => readFileSync(join(k.root, rel), "utf8");
     await page.evaluate(`(() => { window.__rnKept = { warn: w3.window.showWarning, info: w3.window.showInfo }; window.__rnAsked = []; window.__rnAnswer = "Change"; window.__rnSave = "Cancel";
       w3.window.showWarning = async (m, ...a) => { window.__rnAsked.push(m); return a.includes("Change") ? window.__rnAnswer : a.includes("Save and Continue") ? window.__rnSave : undefined; };
-      w3.window.showInfo = async () => undefined; })()`);
+      w3.window.showInfo = async (m) => { window.__rnInfo.push(m); return undefined; }; window.__rnInfo = []; })()`);
     const asked = () => page.evaluate(`window.__rnAsked.splice(0)`);
 
     const unit = JSON.parse(await k.tool("create_object", { kind: "units", base: "hfoo", name: "Rename Target" })).id;
@@ -3324,15 +3326,23 @@ async function renameAcrossMap(page, found) {
       const r = await run(...args);
       if (!want.test(r.e ?? "")) fail(`${lit(args)} wasn't refused with ${want}: ${lit(r)}`);
     }
-    // An editor with unsaved changes: the user is asked to save exactly those files first; said no, nothing is written
-    // (never behind an open editor's back).
-    await run("w3.objectEditor.objectAction", "w3u", barracks, "rename", "Renamed Barracks");
+    // An editor with unsaved changes the rename can't change in its state (a text editor on a trigger folder file, which
+    // it reads and writes through the backend): the user is asked to save exactly that file first; said no, nothing is
+    // written (never behind an open editor's back).
+    const layoutFile = await page.evaluate(`(() => { const f = w3.workspace.files().map((x) => x.path); return f.find((p) => /^map\\/triggers\\/header\\.j$/i.test(p)) ?? f.find((p) => /^map\\/triggers\\/.+\\.json$/i.test(p)); })()`);
+    /** Opens `path` in the text editor and adds `text` at its end, unsaved. */
+    const typeAtEnd = async (path, text) => {
+      await page.evaluate(`w3.editors.open(${lit(path)}, "w3.textEditor")`);
+      await until(`the text editor of ${path}`, () => page.evaluate(`w3.editors.activePath() === ${lit(path)} && !!document.querySelector(".editor-pane:not([hidden]) .cm-content")`), 20000);
+      await page.evaluate(`(() => { const v = document.querySelector(".editor-pane:not([hidden]) .cm-content").cmTile.root.view; v.dispatch({ changes: { from: v.state.doc.length, insert: ${lit(text)} } }); })()`);
+    };
+    await typeAtEnd(layoutFile, "\n// typed, not saved\n");
     const dirty = await page.evaluate(`w3.editors.unsavedPaths()`);
-    if (!dirty.length) fail("renaming the barracks left no editor unsaved (control)");
+    if (lit(dirty) !== lit([layoutFile])) fail(`typing into ${layoutFile} left ${lit(dirty)} unsaved (control)`);
     await asked();
     const busy = await run("w3.usages.changeObjectId", unit, "hzz9");
     const busyAsked = await asked();
-    if (busy.e || busy.r !== null || busyAsked.length !== 1 || !dirty.every((p) => busyAsked[0].includes(p))) fail(`a rename with ${lit(dirty)} unsaved, save declined: ${lit(busy)}, asked ${lit(busyAsked)}`);
+    if (busy.e || busy.r !== null || busyAsked.length !== 1 || !busyAsked[0].includes(layoutFile) || !/save it first/.test(busyAsked[0])) fail(`a rename with ${lit(dirty)} unsaved, save declined: ${lit(busy)}, asked ${lit(busyAsked)}`);
     if (lit(await page.evaluate(`w3.editors.unsavedPaths()`)) !== lit(dirty)) fail("a declined save changed what is unsaved");
     for (const p of dirty) await page.evaluate(`w3.editors.close(${lit(p)})`);
     await settled(page);
@@ -3390,10 +3400,63 @@ async function renameAcrossMap(page, found) {
     const differ = [...new Set([...before.keys(), ...after.keys()])].filter((p) => before.get(p) !== after.get(p));
     if (differ.length) fail(`after undoing both, these files of map/ differ from before: ${lit(differ)}`);
 
-    // ---- An editor with unsaved changes, save agreed: it is saved through the editor, then the rename runs. ----
-    await run("w3.objectEditor.objectAction", "w3u", barracks, "rename", "Saved Barracks");
+    // ---- Unsaved changes in the Object Editor, the Trigger Editor and a text editor on a script: the rename goes into
+    // their state without a question (also where only they name the unit), they stay unsaved, their files aren't
+    // written; one Undo takes back the files and the three editors' steps. ----
+    await run("w3.objectEditor.objectAction", "w3u", barracks, "rename", "Live Barracks");
+    await page.evaluate(`w3.commands.execute("w3.triggers.reveal", "Rename Script")`);
+    await until("the trigger Rename Script", () => page.evaluate(`document.querySelector("input.trig-name")?.value === "Rename Script" && !!document.querySelector(".trig-code .cm-content")`), 20000);
+    await page.evaluate(`(() => { const v = document.querySelector(".trig-code .cm-content").cmTile.root.view; v.dispatch({ changes: { from: v.state.doc.length, insert: ${lit(`function Trig_Rename_Unsaved takes nothing returns nothing\n    call CreateUnit(Player(0), '${unit}', 128, 0, 0)\nendfunction\n`)} } }); })()`);
+    await typeAtEnd("map/renamelib.j", `function RenameLibUnsaved takes nothing returns integer\n    return '${unit}'\nendfunction\n`);
+    // Let the Trigger Editor take the typed text as its step (it does after a pause in typing).
+    await new Promise((r) => setTimeout(r, 1500));
+    const liveDirty = (await page.evaluate(`w3.editors.unsavedPaths()`)).sort();
+    const editorPaths = ["map/renamelib.j", "map/triggers", "map/war3map.w3u.json"];
+    if (lit(liveDirty) !== lit(editorPaths)) fail(`the three editors aren't what is unsaved (control): ${lit(liveDirty)}`);
+    const liveBefore = mapFiles();
+    const state = (p) => page.evaluate(`JSON.stringify(w3.editors.live(${lit(p)})?.read() ?? null)`);
+    const statesBefore = await Promise.all(editorPaths.map(state));
+    await asked();
+    const viaEditors = await run("w3.usages.changeObjectId", unit, "hzz8");
+    await settled(page);
+    const liveAsked = await asked();
+    if (viaEditors.e || !viaEditors.r?.references) fail(`Change Object Id with unsaved editors: ${lit(viaEditors)}`);
+    if (lit([...(viaEditors.r?.editors ?? [])].sort()) !== lit(editorPaths)) fail(`the editors it went into: ${lit(viaEditors.r?.editors)}`);
+    if (liveAsked.length !== 1 || !/unsaved editors of .* \(they stay unsaved\)/.test(liveAsked[0]) || /save .* first/.test(liveAsked[0])) fail(`with unsaved editors it asked: ${lit(liveAsked)}`);
+    if (lit((await page.evaluate(`w3.editors.unsavedPaths()`)).sort()) !== lit(editorPaths)) fail(`the editors aren't all still unsaved: ${lit(await page.evaluate(`w3.editors.unsavedPaths()`))}`);
+    const [libNow, trigNow, objNow] = await Promise.all(editorPaths.map(state));
+    if (!libNow.includes("return 'hzz8'") || !libNow.includes("'hzz8', 64") || libNow.includes(`'${unit}'`)) fail(`the text editor's script: ${libNow.slice(0, 400)}`);
+    if (!trigNow.includes("'hzz8', 128") || !trigNow.includes("CreateUnit(Player(0), 'hzz8', 0, 0, 0)") || !trigNow.includes("return 'hzz8'")) fail(`the Trigger Editor's state: ${trigNow.slice(0, 400)}`);
+    const objState = JSON.parse(objNow);
+    const liveIds = objState.custom.map((o) => o.id);
+    if (!liveIds.includes("hzz8") || liveIds.includes(unit)) fail(`the Object Editor's ids: ${lit(liveIds)}`);
+    const liveBarracks = modsOf(objState.custom.find((o) => o.id === barracks));
+    if (liveBarracks.find((m) => m.field === "utra")?.value !== "hzz8,hfoo") fail(`the Object Editor's barracks: ${lit(liveBarracks)}`);
+    if (!liveBarracks.some((m) => m.field === "unam" && m.value === "Live Barracks")) fail("the Object Editor lost its own unsaved change");
+    // On disk: the placed units changed; nothing the editors hold.
+    if (lit(k.units().filter((u) => u.id === "hzz8" || u.id === unit).map((u) => u.id)) !== lit(["hzz8", "hzz8"])) fail("the placed units on disk didn't follow");
+    const liveChanged = [...mapFiles()].filter(([p, h]) => liveBefore.get(p) !== h).map(([p]) => p);
+    const editorsFiles = liveChanged.filter((p) => /^map\/(renamelib\.j|triggers\/|objects\/units\/|war3map(Skin)?\.w3u)/i.test(p));
+    if (editorsFiles.length || !liveChanged.length) fail(`files changed on disk: ${lit(liveChanged)}`);
+    // One Undo (Ctrl+Z's command) takes back the files and the editors' steps; the editors keep their own changes.
+    await page.evaluate(`w3.commands.execute("workbench.undo")`);
+    await settled(page);
+    const liveAfter = mapFiles();
+    const liveDiffer = [...new Set([...liveBefore.keys(), ...liveAfter.keys()])].filter((p) => liveBefore.get(p) !== liveAfter.get(p));
+    if (liveDiffer.length) fail(`after one Undo these files of map/ differ from before: ${lit(liveDiffer)}`);
+    const statesAfter = await Promise.all(editorPaths.map(state));
+    const firstDiff = (a, b) => { let i = 0; while (i < a.length && a[i] === b[i]) i++; return `${lit(a.slice(Math.max(0, i - 80), i + 80))} now ${lit(b.slice(Math.max(0, i - 80), i + 80))}`; };
+    const undoSaid = [...await asked(), ...await page.evaluate(`window.__rnInfo.splice(0)`)];
+    editorPaths.forEach((p, i) => { if (statesAfter[i] !== statesBefore[i]) fail(`after one Undo the editor of ${p} isn't as before the rename (${lit(undoSaid)}): ${firstDiff(statesBefore[i], statesAfter[i])}`); });
+    if (lit((await page.evaluate(`w3.editors.unsavedPaths()`)).sort()) !== lit(editorPaths)) fail("after Undo the editors aren't still unsaved");
+    for (const p of editorPaths) await page.evaluate(`w3.editors.close(${lit(p)})`);
+    await settled(page);
+    await asked();
+
+    // ---- An editor with unsaved changes the rename can't change, save agreed: it is saved, then the rename runs. ----
+    await typeAtEnd(layoutFile, "\n// saved first\n");
     const dirty2 = await page.evaluate(`w3.editors.unsavedPaths()`);
-    if (!dirty2.length) fail("renaming the barracks again left no editor unsaved (control)");
+    if (lit(dirty2) !== lit([layoutFile])) fail(`typing into ${layoutFile} again left ${lit(dirty2)} unsaved (control)`);
     await page.evaluate(`window.__rnSave = "Save and Continue"`);
     await asked();
     const agreed = await run("w3.usages.renameVariable", "RenVar", "RenAgreed");
@@ -3402,9 +3465,7 @@ async function renameAcrossMap(page, found) {
     if (agreed.e || !agreed.r?.references) fail(`Rename Variable after agreeing to save: ${lit(agreed)}`);
     if (!dirty2.every((p) => agreedAsked[0]?.includes(p))) fail(`the save question didn't name ${lit(dirty2)}: ${lit(agreedAsked)}`);
     if ((await page.evaluate(`w3.editors.unsavedPaths()`)).length) fail("an editor is still unsaved after the agreed save");
-    const skinNow = (() => { try { return k.read("war3mapSkin.w3u.json"); } catch { return { custom: [] }; } })();
-    const barracksName = [...modsOf(k.read("war3map.w3u.json").custom.find((o) => o.id === barracks)), ...modsOf(skinNow.custom.find((o) => o.id === barracks))].find((m) => m.field === "unam")?.value;
-    if (barracksName !== "Saved Barracks") fail(`the editor's change wasn't saved before the rename: ${lit(barracksName)}`);
+    if (!text(layoutFile).includes("// saved first")) fail(`the editor's change wasn't saved before the rename: ${layoutFile}`);
     if (!(await k.triggers()).file.variables.some((v) => v.name === "RenAgreed")) fail("the variable wasn't renamed after the agreed save");
     await run("w3.mcp.undo");
     await settled(page);

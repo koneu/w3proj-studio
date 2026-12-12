@@ -8,13 +8,13 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
-import type { W3Api } from "../extensions/api";
+import type { LiveModel, LiveStep, W3Api } from "../extensions/api";
 import { headless } from "./host";
 import { rustBackend } from "./rustbackend";
 import { fixturePath, repoPath } from "../lib/testhelpers/testutil";
 import { readTextFile, writeTextFile } from "../lib/formats/wts";
 import { EditLog } from "../builtin/mcp-server/edits";
-import { chapterUsages, objectFileStem, planRename, RenameBlocked, type RenameEnv } from "../builtin/object-manager/rename";
+import { chapterUsages, objectFileStem, planRename, RenameBlocked, takesLive, type RenameEnv } from "../builtin/object-manager/rename";
 
 const cache = join(repoPath("app", "node_modules"), ".cache", "w3-rename-test");
 mkdirSync(cache, { recursive: true });
@@ -289,12 +289,21 @@ test("Change Object Id in a campaign project: its objects and its chapter maps f
   assert.match(readFileSync(join(root, "maps/Ch1/map/triggers/Foo_Setup/Foo_Init.gui.json"), "utf8"), /CreateUnit\(Player\(0\), 'h009', 0, 0, 0\)/);
   assert.equal(await log.undo(id!), "Change Object Id h000 to h009");
   assert.deepEqual(hashes(root), before, "undo puts every file back byte for byte");
-  // A chapter map kept packed can't be looked into: refused, listing it.
+  // A chapter map kept packed can't be looked into: the rename goes on for the rest, names it, and never writes it.
   writeFileSync(join(root, "map/Ch2.w3x"), "not looked into");
   await w3.workspace.refresh();
-  const packed = await planRename(w3, disk, { kind: "object", id: "h000" }, "h009", env).then(() => null, (e: unknown) => e);
-  assert.ok(packed instanceof RenameBlocked, String(packed));
-  assert.deepEqual(packed.blockers.map((b) => b.path), ["map/Ch2.w3x"]);
+  const packedBefore = hashes(root);
+  const withPacked = await planRename(w3, disk, { kind: "object", id: "h000" }, "h009", env);
+  assert.deepEqual(withPacked.unsearched, ["map/Ch2.w3x"]);
+  assert.deepEqual(withPacked.writes.map((w) => w.path).sort(), plan.writes.map((w) => w.path).sort(), "the same files as without it");
+  assert.notEqual(withPacked.key, plan.key, "the preview's key names what isn't searched");
+  const packedId = await log.editRecord("Change Object Id h000 to h009", async (read) => (await planRename(w3, read, { kind: "object", id: "h000" }, "h009", env)).writes);
+  assert.notEqual(packedId, null);
+  const packedAfter = hashes(root);
+  assert.equal(packedAfter.get("map/Ch2.w3x"), packedBefore.get("map/Ch2.w3x"), "the packed chapter keeps its bytes");
+  assert.deepEqual([...packedAfter.keys()].filter((p) => packedAfter.get(p) !== packedBefore.get(p)).sort(), plan.writes.map((w) => w.path).sort(), "only the planned files changed");
+  assert.equal(await log.undo(packedId!), "Change Object Id h000 to h009");
+  assert.deepEqual(hashes(root), packedBefore);
   assert.deepEqual((await chapterUsages(w3, ["h000"], (x) => x)).unreadable, ["map/Ch2.w3x (a chapter map kept packed)"]);
 });
 
@@ -313,6 +322,109 @@ test("Rename Variable fooCount → fooTotal: GUI index, custom text, script file
   assert.match(readFileSync(join(root, "map/lib.j"), "utf8"), /set udg_fooTotal = 1 \/\/ udg_fooCount/);
   await log.undo(id!);
   assert.deepEqual(hashes(root), before);
+});
+
+/** An editor's unsaved state as the editors give it (LiveModel), over a value the test holds: `apply` is one step. */
+function fakeLive(kind: LiveModel["kind"], paths: string[], start: unknown) {
+  let state = structuredClone(start);
+  const model: LiveModel = {
+    kind, paths,
+    read: () => structuredClone(state),
+    apply: (next) => {
+      const before = state, after = (state = structuredClone(next));
+      return { undoable: () => state === after, undo: () => { if (state !== after) return false; state = before; return true; } };
+    },
+  };
+  return { model, now: () => state as never };
+}
+
+test("Change Object Id with unsaved editors: their state is read and renamed instead of their files (also what only they hold), the other files written; undo puts every file back", async () => {
+  const root = project("live");
+  const { w3 } = await open(root);
+  const before = hashes(root);
+  const disk = (p: string) => readTextFile(w3.workspace, p).catch(() => null);
+  // Unsaved in a text editor: map/lib.j with a function that only the editor has.
+  const libDisk = readFileSync(join(root, "map/lib.j"), "utf8");
+  const lib = fakeLive("text", ["map/lib.j"], `${libDisk}function Unsaved takes nothing returns nothing\r\n    call CreateUnit(Player(0), 'h001', 9, 9, 0)\r\nendfunction\r\n`);
+  // Unsaved in the Object Editor: a new unit that trains h001.
+  const w3u = json(root, "map/war3map.w3u.json");
+  w3u.custom.push({ base: "hfoo", id: "h003", mods: [{ field: "utra", type: "string", value: "h001" }] });
+  const objects = fakeLive("objects", ["map/war3map.w3u.json", "map/war3mapSkin.w3u.json"], { custom: w3u.custom, original: w3u.original });
+  // Unsaved in the Trigger Editor: a custom script header that names h001.
+  const layout = (await w3.workspace.readTriggers())!;
+  const triggers = fakeLive("triggers", ["map/triggers"], { file: layout.file, custom: { ...layout.custom, header: `${layout.custom.header ?? ""}\nfunction UnsavedHeader takes nothing returns integer\n    return 'h001'\nendfunction\n` } });
+  const live = new Map<string, LiveModel>([["map/lib.j", lib.model], ["map/war3map.w3u.json", objects.model], ["map/triggers", triggers.model]]);
+  const subject = { kind: "object" as const, id: "h001" };
+
+  const plan = await planRename(w3, disk, subject, "h009", env, live);
+  assert.deepEqual(plan.live.map((u) => u.path).sort(), ["map/lib.j", "map/triggers", "map/war3map.w3u.json"]);
+  assert.deepEqual(plan.writes.map((w) => w.path).sort(), ["map/war3map.w3i.json", "map/war3mapUnits.doo.json"], "the editors' files aren't written");
+  // The places only the editors hold are found.
+  assert.ok(plan.usages.some((u) => u.label === "Unit: h003 (h003)"), JSON.stringify(plan.usages.map((u) => u.label)));
+
+  const unsaved = ["map/lib.j", "map/war3map.w3u.json", "map/triggers"];
+  const log = new EditLog({
+    read: (p) => readTextFile(w3.workspace, p).catch(() => null),
+    write: async (p, text) => { if (text === null) rmSync(join(root, p)); else await writeTextFile(w3.workspace, p, text); await w3.workspace.refresh(); },
+    unsaved: () => unsaved,
+    checkpoint: async () => {},
+    log: () => {},
+  });
+  const change = async (read: (p: string) => Promise<string | null>) => {
+    const now = await planRename(w3, read, subject, "h009", env, live);
+    assert.equal(now.key, plan.key);
+    for (const u of now.live) assert.equal(JSON.stringify(u.model.read()), u.was);
+    steps.push(...now.live.map((u) => u.model.apply(u.state, "rename")));
+    return now.writes;
+  };
+  let steps: LiveStep[] = [];
+  // Control: without saying which editors hold the change, the log refuses while they are unsaved.
+  await assert.rejects(log.editRecord("rename", change), /unsaved changes in the editor/);
+  for (const s of steps.reverse()) s.undo();
+  steps = [];
+  assert.deepEqual(hashes(root), before);
+  // An edit that would write a held file is refused.
+  await assert.rejects(log.editRecord("w3i", async () => [{ path: "map/lib.j", text: "x" }], undefined, undefined, { held: unsaved }), /map\/lib\.j has unsaved changes in the editor, which this would write over/);
+
+  const id = await log.editRecord("rename", change, undefined, undefined, { held: unsaved });
+  assert.notEqual(id, null);
+  const after = hashes(root);
+  assert.deepEqual([...after.keys()].filter((p) => after.get(p) !== before.get(p)).sort(), ["map/war3map.w3i.json", "map/war3mapUnits.doo.json"], "only the files no editor holds changed");
+  // The editors hold the new id, also where only they had the old one.
+  const text: string = lib.now();
+  assert.equal(text, `${libDisk.replace("gg_unit_h001_0002", "gg_unit_h009_0002")}function Unsaved takes nothing returns nothing\r\n    call CreateUnit(Player(0), 'h009', 9, 9, 0)\r\nendfunction\r\n`);
+  const objs: { custom: { id: string; mods: { value: unknown }[] }[] } = objects.now();
+  assert.deepEqual(objs.custom.map((o) => o.id), ["h009", "h002", "h003"]);
+  assert.equal(objs.custom[2].mods[0].value, "h009");
+  assert.equal(objs.custom[1].mods[0].value, "h009,hfoo");
+  const trig: { custom: { header: string; texts: (string | null)[] } } = triggers.now();
+  assert.match(trig.custom.header, /return 'h009'/);
+  // The GUI trigger's custom script line (a parameter in the trigger file).
+  assert.ok(JSON.stringify(triggers.now()).includes("CreateUnit(Player(0), 'h009', 0, 0, 0) // 'h001'"));
+  // Undo: the files back (the held editors don't refuse it), then the editors' steps.
+  assert.equal(await log.undo(id!, { held: unsaved }), "rename");
+  for (const s of steps.reverse()) assert.equal(s.undo(), true);
+  assert.deepEqual(hashes(root), before, "undo puts every file back byte for byte");
+  assert.match(lib.now() as string, /'h001', 9, 9/);
+  assert.deepEqual((objects.now() as typeof objs).custom.map((o) => o.id), ["h001", "h002", "h003"]);
+});
+
+test("which unsaved editors a rename changes in place (takesLive): text files it reads as text, the Object Editor of an object file, the Trigger Editor", () => {
+  const m = (kind: LiveModel["kind"], paths: string[]) => fakeLive(kind, paths, null).model;
+  const text = (p: string) => takesLive(p, m("text", [p]));
+  assert.deepEqual(["map/lib.j", "map/war3map.w3u.json", "maps/Ch1/map/war3map.j", "notes.md"].map(text), [true, true, true, true]);
+  // The trigger files go through the backend's reader and writer; a script outside map/ is never changed.
+  assert.deepEqual(["map/triggers/Foo_Setup/Foo_Init.gui.json", "map/war3map.wtg", "map/war3map.wct", "maps/Ch1/map/triggers/header.j", "scripts/ext.j"].map(text), [false, false, false, false, false]);
+  assert.equal(takesLive("map/war3map.w3u.json", m("objects", ["map/war3map.w3u.json"])), true);
+  assert.equal(takesLive("map/war3campaign.w3a.json", m("objects", ["map/war3campaign.w3a.json"])), true);
+  assert.equal(takesLive("map/war3mapSkin.w3u.json", m("objects", ["map/war3mapSkin.w3u.json"])), false);
+  assert.equal(takesLive("map/triggers", m("triggers", ["map/triggers"])), true);
+  assert.equal(takesLive("map/war3map.wtg", m("triggers", ["map/war3map.wtg"])), true);
+  assert.equal(takesLive("map/war3map.w3e", m("triggers", ["map/war3map.w3e"])), false);
+  assert.equal(takesLive("map/war3map.w3e", null), false, "an editor without a state of its own is saved first");
+  // A text editor on the Skin file an unsaved Object Editor holds too: saved first.
+  const skin = m("text", ["map/war3mapSkin.w3u.json"]);
+  assert.equal(takesLive("map/war3mapSkin.w3u.json", skin, [skin, m("objects", ["map/war3map.w3u.json", "map/war3mapSkin.w3u.json"])]), false);
 });
 
 test("refused: a taken, malformed or hero-cased id, a taken variable name; nothing is written", async () => {

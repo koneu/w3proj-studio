@@ -5,7 +5,7 @@
 // other extensions register through the "w3.triggers" service (GUI triggers,
 // custom script, …). The files round-trip byte-exactly through lib/triggers.
 
-import type { ExtensionContext, MenuItem, W3Api } from "../../extensions/api";
+import type { ExtensionContext, LiveModel, MenuItem, W3Api } from "../../extensions/api";
 import { CODE_EDITOR_SERVICE, JASS_ENV_SERVICE, type JassEnvService, OBJECTS_SERVICE, TRIGGERS_SERVICE, type CodeEditorService, type FollowedRenames, type ObjectsService, type TriggerEditorHandle, type TriggerKind, type TriggerLocation, type TriggerTemplate, type TriggersService } from "../../extensions/services";
 import { askIfUsed } from "../../lib/usageguard";
 import { textCodec, UnencodableError, type TextCodec } from "../../lib/formats/codepage";
@@ -564,6 +564,20 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         };
         // A save the user didn't ask for (renamed objects followed): it doesn't rename what is being typed.
         view.persist = write;
+        // The triggers as edited here, for a rename across the map (one object for the editor's life: who holds it can
+        // tell this editor from one opened later): its change is one undo step, the tab stays unsaved.
+        const liveModel: LiveModel = {
+          kind: "triggers",
+          paths: [doc.path],
+          read: () => view.liveState(),
+          apply: (state, label) => {
+            const s = state as { file?: TriggerFile; custom?: CustomTextFile } | null;
+            if (view.closed || !Array.isArray(s?.file?.items) || !Array.isArray(s.file.variables) || !Array.isArray(s.custom?.texts)) throw new Error(`${doc.path}: the triggers to take aren't this editor's.`);
+            const id = view.takeLive(label, s.file, s.custom);
+            const undoable = () => !view.closed && view.isState(id);
+            return { undoable, undo: () => { if (!undoable()) return false; view.step(-1); return true; } };
+          },
+        };
         return {
           undo: () => view.step(-1),
           redo: () => view.step(1),
@@ -581,6 +595,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           viewState: () => view.viewState(),
           flush: () => view.flush(),
           viewOnlyUnsaved: () => view.onlyFoldsDirty,
+          live: () => (doc.readOnly || !view.editable || view.closed ? null : liveModel),
           save,
           // The triggers' texts are this editor's too: a raw war3map.wct saved by something else opens it again, else
           // its next save would put back the texts it read. The trigger folders' files are taken in place, with
@@ -1152,6 +1167,21 @@ class TriggerView {
     if (!would.gui && !(withScripts && would.script)) return null;
     this.edit(label, () => { applyRenames(this.file, this.vars.scripts(), renames, withScripts); });
     this.follows.add(this.state);
+    return this.state;
+  }
+  /** The triggers and custom texts as edited here, a copy (EditorInstance.live: a rename across the map). */
+  liveState(): { file: TriggerFile; custom: CustomTextFile } {
+    // As a save takes it (mark): the categories open and closed as the tree shows them.
+    const { file, custom } = this.mark();
+    return { file, custom: structuredClone(custom) };
+  }
+  /** What liveState gave, changed elsewhere (the same items, renamed), as one undo step. The step's id. */
+  takeLive(label: string, file: TriggerFile, custom: CustomTextFile): number {
+    this.edit(label, () => {
+      this.file = file;
+      this.texts = new Map(textTriggers(file).map((t, i) => [t, custom.texts[i] ?? null]));
+      this.header = custom.header;
+    });
     return this.state;
   }
   /** Whether the state now is the one after step `id`. */

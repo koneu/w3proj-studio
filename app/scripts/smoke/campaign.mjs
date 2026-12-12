@@ -1,10 +1,10 @@
 // The app smoke test's checks of campaigns and their chapters.
 // app-smoke.mjs runs them: its runner, shared helpers, --only map and CHECKS table are there.
 
-import { basename, chmodSync, cli, cpSync, dirname, existsSync, FIXTURE, fixtureTriggerData, game, gamePath, Hands,
+import { basename, chmodSync, cli, cpSync, dirname, existsSync, FIXTURE, fixtureTriggerData, game, gamePath, Hands, hash,
   heightKit, join, lit, mainCheckout, mcpTool, mkdirSync, readdirSync, readFileSync, readMapFile, repo,
   resetViewSettings, resolve, restoreWindow, rmSync, run, settled, sleep, snapshot, soon, spawnSync, typeInto, until,
-  work, writeFileSync } from "../app-smoke.mjs";
+  walk, work, writeFileSync } from "../app-smoke.mjs";
 
 /** A campaign whose chapter can't be read (not on Windows, where the permissions differ; not as root):
  *  1. Opening the campaign works: the other chapter is listed, the open rejects nothing.
@@ -1078,6 +1078,39 @@ async function chapterObjects(page, found) {
         if (!(await page.evaluate(`[...document.querySelectorAll(".obj-item.obj-campaign")].some((e) => e.textContent.includes("c001"))`))) fail("without its override c001 isn't listed as the campaign's again");
       }
       if (readFileSync(join(camp, "map", "war3campaign.w3u.json"), "utf8") !== campaignFile) fail("editing the campaign object in the chapter changed war3campaign.w3u");
+    }
+
+    // ---- Change Object Id in the campaign with a chapter map kept packed: the rename goes through for the campaign and
+    // its unpacked chapter, says plainly that the packed one wasn't searched, and leaves its bytes; undo puts all back. ----
+    {
+      await page.evaluate(`w3.editors.closeAll()`);
+      const packed = join(camp, "map", "Chapter 2.w3x");
+      writeFileSync(packed, Buffer.from("made-up packed chapter, never looked into"));
+      await openProject(camp);
+      await page.evaluate(`(async () => { await w3.workspace.filesReady(); window.__ccKept = w3.window.showWarning; window.__ccAsked = []; w3.window.showWarning = async (m, ...a) => { window.__ccAsked.push(m); return a.includes("Change") ? "Change" : undefined; }; })()`);
+      const files = () => new Map(walk(camp).filter((p) => !/[\\/](build|\.w3proj)[\\/]/.test(p)).map((p) => [p, hash(p)]));
+      const before = files();
+      try {
+        const r = await page.evaluate(`w3.commands.execute("w3.usages.changeObjectId", "c001", "c009").then((r) => ({ r }), (e) => ({ e: String(e?.message ?? e) }))`);
+        await settled(page);
+        const said = await page.evaluate(`window.__ccAsked.splice(0)`);
+        if (r.e || !r.r?.references) fail(`Change Object Id with a packed chapter: ${lit(r)}`);
+        if (lit(r.r?.unsearched) !== lit(["map/Chapter 2.w3x"])) fail(`the packed chapter isn't named as not searched: ${lit(r.r?.unsearched)}`);
+        if (said.length !== 1 || !/Not searched and not changed: map\/Chapter 2\.w3x \(a chapter map kept packed/.test(said[0])) fail(`the question doesn't say the packed chapter wasn't searched: ${lit(said)}`);
+        const placedNow = JSON.parse(readFileSync(join(chapter, "map", "war3mapUnits.doo.json"), "utf8")).units.map((u) => u.id);
+        if (!placedNow.includes("c009") || placedNow.includes("c001")) fail(`the unpacked chapter's placed units: ${lit(placedNow)}`);
+        if (!JSON.parse(readFileSync(join(camp, "map", "war3campaign.w3u.json"), "utf8")).custom.some((o) => o.id === "c009")) fail("the campaign's own object didn't get the new id");
+        const after = files();
+        if (after.get(packed) !== before.get(packed)) fail("the packed chapter's bytes changed");
+        await page.evaluate(`w3.commands.execute("w3.mcp.undo")`);
+        await settled(page);
+        const back = files();
+        const differ = [...new Set([...before.keys(), ...back.keys()])].filter((p) => before.get(p) !== back.get(p));
+        if (differ.length) fail(`after undoing the campaign rename these files differ: ${lit(differ)}`);
+      } finally {
+        await page.evaluate(`(() => { if (window.__ccKept) w3.window.showWarning = window.__ccKept; })()`).catch(() => {});
+        rmSync(packed, { force: true });
+      }
     }
   } finally {
     await page.evaluate(`w3.editors.closeAll()`).catch(() => {});

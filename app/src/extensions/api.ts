@@ -226,6 +226,9 @@ export interface EditorInstance {
   /** Whether the only unsaved change is view state the file keeps (the Trigger Editor's opened and closed categories):
    *  actions that refuse while anything is unsaved save such an editor first (`editors.saveViewOnly`). */
   viewOnlyUnsaved?(): boolean;
+  /** The unsaved state for a change across files (Rename across the map) to read and change in place of the file
+   *  (`editors.live`); null when it can't take one now (read-only). */
+  live?(): LiveModel | null;
   focus?(): void;
   dispose?(): void;
   /** The editor's undo and redo, for the Edit commands and the buttons by the tabs: they work
@@ -247,6 +250,29 @@ export interface EditorInstance {
   watches?: string[];
   /** Like `watches`, for a set of files a list can't name (the art a view draws): true for a watched project file's key. */
   watchesPath?(key: string): boolean;
+}
+
+/**
+ * An editor's unsaved state as a change across files (Rename across the map) reads and changes it instead of the
+ * file: `read` gives a copy, `apply` puts a changed copy in as one undo step of the editor, which stays unsaved. By
+ * kind: "text", the file's text as a save would write it; "objects", the Object Editor's object lists (its Skin file's
+ * fields merged in; `paths` names both files); "triggers", the Trigger Editor's trigger file and custom texts (`file`,
+ * `custom`). The caller makes sure, right before `apply` and with nothing awaited in between, that `read` still gives
+ * what its change was made from. `apply` throws, changing nothing, for a state it can't take (another shape).
+ */
+export interface LiveModel {
+  kind: "text" | "objects" | "triggers";
+  /** The project files the state stands for. */
+  paths: string[];
+  read(): unknown;
+  apply(state: unknown, label: string): LiveStep;
+}
+
+/** A change `LiveModel.apply` made: undoable while it is the editor's newest step (nothing was edited after it). */
+export interface LiveStep {
+  undoable(): boolean;
+  /** Takes it back; false (nothing changed) when it isn't the newest step any more. */
+  undo(): boolean;
 }
 
 /** What `editors.replaceFiles` asks about (project paths). */
@@ -426,8 +452,13 @@ export interface W3Api {
     restore(): Promise<void>;
     /** Makes a change of several files done outside the editors the newest action: Undo (Ctrl+Z in any editor, the
      *  Edit menu) takes it back first, once, until an editor gets a change of its own, `step.live()` says no, another
-     *  step is offered or a project opens. `undo` reports its own failure. Disposing withdraws it. */
-    offerUndo(step: { label: string; live(): boolean; undo(): Promise<unknown> }): Disposable;
+     *  step is offered or a project opens. `undo` reports its own failure. Disposing withdraws it. `editors`: files whose
+     *  editors hold a step of this change (LiveModel.apply): `live` tells itself whether one of them was changed since
+     *  (LiveStep.undoable), so their saying they have unsaved changes doesn't end it. */
+    offerUndo(step: { label: string; live(): boolean; undo(): Promise<unknown>; editors?: readonly string[] }): Disposable;
+    /** The unsaved state of the one editor of `path` with unsaved changes (EditorInstance.live), for a change across
+     *  files; null when none of its editors is unsaved, several are, or the unsaved one has no such state. */
+    live(path: string): LiveModel | null;
   };
   window: {
     showInfo(message: string, ...actions: string[]): Promise<string | undefined>;
