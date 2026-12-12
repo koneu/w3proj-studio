@@ -7,6 +7,7 @@ import { readMapDoc, readMapDocStrict, requireMap } from "../../lib/formats/mapd
 import type { W3Api } from "../../extensions/api";
 import type { Problem, ProblemCheck, ProblemFix } from "../../extensions/services";
 import { toProjectPath } from "../../lib/formats/archivepath";
+import { isLocaleWts } from "../../lib/formats/localewts";
 import { parseSlk } from "../../lib/formats/text";
 import { encodeBlp1Jpeg } from "../../lib/image/encode";
 import { decodeImage } from "../../lib/image/index.ts";
@@ -641,9 +642,9 @@ async function unlistedLocaleTexts(w3: W3Api, s: RunScope): Promise<Problem[]> {
   const root = w3.workspace.project()?.root;
   const files = w3.workspace.files().map((f) => f.path.replace(/\\/g, "/"));
   // A table is a folder (map/_Locales/deDE.w3mod/…) or, where unpack escaped the archive name's `/`, one file
-  // (map/_Locales%2FdeDE.w3mod%2Fwar3map.wts): both are the archive path _Locales\deDE.w3mod\war3map.wts.
+  // (map/_Locales%2FdeDE.w3mod%2Fwar3map.wts): both are the archive path _Locales\deDE.w3mod\war3map.wts (localeTableOf).
   const tableName = (p: string) => archivePath(p).replace(/\//g, "\\");
-  const tables = files.filter((p) => p.toLowerCase().startsWith("map/") && /^_locales\\[^\\]+\.w3mod\\war3map\.wts$/i.test(tableName(p)));
+  const tables = files.filter(isLocaleWts);
   if (!tables.length) return [];
   const names = new Set(files.map((p) => p.toLowerCase()));
   const campaign = names.has("map/war3campaign.w3f.json") || names.has("map/war3campaign.w3f");

@@ -7,7 +7,8 @@ import type { W3Api } from "../../extensions/api";
 import { MCP_EDITS_SERVICE, type McpEditsService } from "../../extensions/services";
 import { requireMap, STRING_REF_TEXT_FILE, stringRefsInMap } from "../../lib/formats/mapdoc";
 import { readPrunedStrings, recordPrunedStrings } from "../../lib/formats/prunedstrings";
-import { LOCALE_WTS, moveTexts, OBJECT_KINDS, type MoveTextsResult, type TextMapInfo, type TextObjectFile } from "../../lib/formats/movetexts";
+import { isLocaleWts } from "../../lib/formats/localewts";
+import { moveTexts, OBJECT_KINDS, type MoveTextsResult, type TextMapInfo, type TextObjectFile } from "../../lib/formats/movetexts";
 import { loadKind, type KindData } from "../../lib/objects/metadata";
 import { parseTriggerData, type TriggerData } from "../../lib/triggers/triggerdata";
 import type { TriggerFile } from "../../lib/triggers/wtg";
@@ -72,7 +73,7 @@ export async function moveTextsToStringTable(w3: W3Api): Promise<MoveTextsOutcom
     // The languages' tables get the new strings too; one that is there but can't be read stops here.
     const locales: { path: string; wts: string }[] = [];
     for (const path of files.values()) {
-      if (!LOCALE_WTS.test(path.replace(/\\/g, "/"))) continue;
+      if (!isLocaleWts(path)) continue;
       const text = await read(path).catch((e) => { throw wtsReadError(e, path); });
       if (text !== null) locales.push({ path, wts: text });
     }

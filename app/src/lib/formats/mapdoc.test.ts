@@ -96,6 +96,18 @@ test("the numbers new strings go after: the references and the strings a drop re
   await assert.rejects(stringNumbersTaken(fakeW3(files), paths), /pruned-strings\.json isn't valid JSON/);
 });
 
+test("the numbers new strings go after: a language's table unpacked as one escaped file counts as a folder one does", async () => {
+  const files: Record<string, string> = {
+    "map/war3map.wts": "STRING 1\n{\nPlayer\n}\n",
+    "map/_Locales%2FdeDE.w3mod%2Fwar3map.wts": "STRING 1\n{\nSpieler\n}\n\nSTRING 50\n{\nnur deutsch\n}\n",
+    "map/_Locales/frFR.w3mod/war3map.wts": "STRING 60\n{\nseulement français\n}\n",
+    "map/_Locales%2FdeDE.w3mod%2Fwar3campaign.wts": "STRING 70\n{\nnot the map's\n}\n",
+  };
+  assert.deepEqual(sorted(await stringNumbersTaken(fakeW3(files), Object.keys(files))), [1, 50, 60]);
+  // A campaign's table takes the campaign's escaped table, not the map's.
+  assert.deepEqual(sorted(await stringNumbersTaken(fakeW3(files), Object.keys(files), "map/war3campaign.wts")), [70]);
+});
+
 test("the numbers new strings go after: every number of the languages' tables too; one that can't be read throws", async () => {
   const de = "map/_Locales/deDE.w3mod/war3map.wts";
   const files: Record<string, string> = {

@@ -5,7 +5,7 @@
 // in the map refers to. Plus the CSV a translator edits (number, main text, translation) and what importing one would
 // change. Pure: the editor reads and writes the files, through the same write path as the other editors of war3map.wts.
 
-import { toArchiveName } from "./archivepath";
+import { localeTableOf } from "./localewts";
 import { StringTable, wtsCutLines } from "./wts";
 
 /** The languages the game knows, by the locale folder's name (`_Locales\deDE.w3mod`), with the name the game gives
@@ -39,9 +39,8 @@ export function localeName(locale: string): string | null {
  *  slash), also where unpack escaped the archive name's `/` into one file (`map/_Locales%2FdeDE.w3mod%2Fwar3map.wts`:
  *  Blizzard's maps store their tables so); null for another path. */
 export function localeOfTable(path: string): string | null {
-  const p = path.replace(/\\/g, "/");
-  if (!/^map\//i.test(p)) return null;
-  return /^_locales\/([^/]+)\.w3mod\/war3map\.wts$/i.exec(toArchiveName(p.slice(4)).replace(/\\/g, "/"))?.[1] ?? null;
+  const t = localeTableOf(path);
+  return t?.kind === "map" ? t.locale : null;
 }
 
 /** Where a new language's table goes in the project: the archive name `_Locales\<locale>.w3mod\war3map.wts`, as the

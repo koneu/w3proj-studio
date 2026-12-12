@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { LOCALE_WTS, moveTexts, refsIn, stringRef, type MoveTextsInput, type TextObject, type TextObjectFile } from "./movetexts";
+import { isLocaleWts } from "./localewts";
+import { moveTexts, refsIn, stringRef, type MoveTextsInput, type TextObject, type TextObjectFile } from "./movetexts";
 import { StringTable, removeStrings } from "./wts";
 import { readFixture } from "../testhelpers/testutil";
 import { parseTriggerData } from "../triggers/triggerdata";
@@ -295,10 +296,25 @@ test("the languages' tables get the new strings, numbered after their own; what 
   assert.deepEqual([again.wts, again.locales, again.added], [null, [], []]);
 });
 
-test("a language's table is war3map.wts in a _Locales mod folder of the map, any case", () => {
-  for (const p of [DE_PATH, "map/_locales/ZHTW.W3MOD/WAR3MAP.WTS"]) assert.ok(LOCALE_WTS.test(p), p);
+test("a language's table is war3map.wts in a _Locales mod folder of the map, any case, or that name escaped into one file", () => {
+  for (const p of [DE_PATH, "map/_locales/ZHTW.W3MOD/WAR3MAP.WTS", "map/_Locales%2FdeDE.w3mod%2Fwar3map.wts"]) assert.ok(isLocaleWts(p), p);
   for (const p of ["map/war3map.wts", "map/_Locales/deDE.w3mod/sub/war3map.wts", "map/_Locales/war3map.wts", "map/_HD.w3mod/war3map.wts",
-    "maps/One.w3x/map/_Locales/deDE.w3mod/war3map.wts", "map/_Locales/deDE.w3mod/war3campaign.wts"]) assert.ok(!LOCALE_WTS.test(p), p);
+    "maps/One.w3x/map/_Locales/deDE.w3mod/war3map.wts", "map/_Locales/deDE.w3mod/war3campaign.wts"]) assert.ok(!isLocaleWts(p), p);
+});
+
+test("Move Texts on the tables a file list holds: one unpacked as an escaped file gets the new strings, past its own numbers", () => {
+  const escaped = "map/_Locales%2FdeDE.w3mod%2Fwar3map.wts", it = "map/_Locales/itIT.w3mod/war3map.wts";
+  const files: Record<string, string> = { "map/war3map.wts": MAIN3, [escaped]: DE, [it]: block(1, "Giocatore 1", "\n") + block(70, "solo italiano", "\n") };
+  // As Move Texts picks them (isLocaleWts on the file list).
+  const locales = Object.keys(files).filter(isLocaleWts).map((path) => ({ path, wts: files[path] }));
+  const r = moveTexts(input({ wts: MAIN3, info: named(), locales }));
+  // Past the escaped table's 50 and the folder table's 70.
+  assert.equal(r.added[0], 71);
+  assert.deepEqual(r.locales.map((l) => l.path), [escaped, it]);
+  // Each table keeps its bytes and gets the new blocks after them.
+  assert.ok(r.locales[0].wts.startsWith(DE));
+  assert.ok(r.locales[1].wts.startsWith(files[it]));
+  for (const l of r.locales) assert.deepEqual(r.added.map((n) => new StringTable(l.wts).get(n)), r.added.map((n) => new StringTable(r.wts!).get(n)));
 });
 
 test("a drop alone leaves the languages' tables as they are; a table without a last line end gets one", () => {

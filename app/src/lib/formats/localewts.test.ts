@@ -7,7 +7,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fixturePath } from "../testhelpers/testutil";
-import { addLocaleStrings, adjustStringTables, isLocaleCampaignWts, isLocaleWts, localeNumbers, localeOnlyNumbers, localeTablesOf, renumberLocaleTables } from "./localewts";
+import { addLocaleStrings, adjustStringTables, isLocaleCampaignWts, isLocaleWts, localeNumbers, localeOnlyNumbers, localeTableOf, localeTablesOf, renumberLocaleTables } from "./localewts";
+import { localeOfTable } from "./translations";
 import { compactStringIds, renumberWts, StringTable } from "./wts";
 
 // [Refactored] Cache fixture texts once at module load instead of calling readFileSync 8 times across 5 tests.
@@ -106,6 +107,53 @@ test("new strings: added in the table's own line ends, a number it has with the 
   assert.equal(addLocaleStrings(DE_PATH, de, blocks), de, "a second time: nothing to add");
   assert.throws(() => addLocaleStrings(DE_PATH, DE, [{ num: 30, text: "something else" }]), /string 30 is in .*deDE.* already, with another text/);
   assert.equal(addLocaleStrings(DE_PATH, DE, []), DE);
+});
+
+// Blizzard's maps unpack each language's table as one file whose name escapes the archive name's `/`
+// (`map/_Locales%2FdeDE.w3mod%2Fwar3map.wts`); a table Studio adds is a folder. Both are the same archive name, so every
+// tool that lists the tables (Adjust Map String IDs, Move Texts, the Sound Editor, stringNumbersTaken) takes both.
+const DE_ESCAPED = "map/_Locales%2FdeDE.w3mod%2Fwar3map.wts";
+
+test("one decider: a language's table and its locale, as a folder or as one escaped file, a map's or a campaign's", () => {
+  assert.deepEqual(localeTableOf(DE_PATH), { locale: "deDE", kind: "map" });
+  assert.deepEqual(localeTableOf(DE_ESCAPED), { locale: "deDE", kind: "map" });
+  assert.deepEqual(localeTableOf("map\\_locales\\ZHTW.W3MOD\\WAR3MAP.WTS"), { locale: "ZHTW", kind: "map" });
+  assert.deepEqual(localeTableOf("map/_locales%2ffrFR.w3mod%2fWAR3CAMPAIGN.WTS"), { locale: "frFR", kind: "campaign" });
+  // Half escaped (a folder _Locales%2FdeDE.w3mod holding war3map.wts) is the same archive name too.
+  assert.deepEqual(localeTableOf("map/_Locales%2FdeDE.w3mod/war3map.wts"), { locale: "deDE", kind: "map" });
+  for (const p of ["map/war3map.wts", "map/_Locales/deDE.w3mod/sub/war3map.wts", "map/_Locales/war3map.wts", "map/_HD.w3mod/war3map.wts",
+    "map/_Locales%2F.w3mod%2Fwar3map.wts", "map/_Locales%2FdeDE.w3mod%2Fsub%2Fwar3map.wts", "map/_Locales%2FdeDE%2Fwar3map.wts",
+    "maps/One.w3x/map/_Locales%2FdeDE.w3mod%2Fwar3map.wts", "_Locales%2FdeDE.w3mod%2Fwar3map.wts", "map/_Locales%2FdeDE.w3mod%2Fwar3map.wts.bak",
+    "map/_Locales%ZZdeDE.w3mod%2Fwar3map.wts", "map/%"]) assert.equal(localeTableOf(p), null, p);
+  assert.equal(isLocaleWts(DE_ESCAPED), true);
+  assert.equal(isLocaleCampaignWts(DE_ESCAPED), false);
+  assert.equal(isLocaleCampaignWts("map/_Locales%2FdeDE.w3mod%2Fwar3campaign.wts"), true);
+  // The Translation Table reads the same.
+  assert.equal(localeOfTable(DE_ESCAPED), "deDE");
+  assert.equal(localeOfTable("map/_Locales%2FdeDE.w3mod%2Fwar3campaign.wts"), null);
+  const paths = ["map/war3map.wts", DE_ESCAPED, FR_PATH, "map/_Locales%2FdeDE.w3mod%2Fwar3campaign.wts", "map/_Locales%2FdeDE.w3mod%2Fwar3map.w3i"];
+  assert.deepEqual(localeTablesOf("map/war3map.wts", paths), [DE_ESCAPED, FR_PATH]);
+  assert.deepEqual(localeTablesOf("map/war3campaign.wts", paths), [paths[3]]);
+});
+
+test("Adjust Map String IDs on the tables a file list holds: an escaped table follows the renumber as a folder one does", () => {
+  const main = block(1, "Player", "\n") + block(2, "Footman", "\n");
+  const de = block(1, "Spieler", "\n") + block(40, "nur deutsch", "\n");
+  const it = block(1, "Giocatore") + block(41, "solo italiano");
+  const fr = block(2, "Fantassin");
+  const files: Record<string, string> = { "map/war3map.wts": main, [DE_ESCAPED]: de, "map/_Locales/itIT.w3mod/war3map.wts": it, [FR_PATH]: fr };
+  // As the Trigger Editor picks them (isLocaleWts on the file list).
+  const locales = Object.keys(files).filter(isLocaleWts).map((path) => ({ path, wts: files[path] }));
+  assert.deepEqual(locales.map((l) => l.path), [DE_ESCAPED, "map/_Locales/itIT.w3mod/war3map.wts", FR_PATH]);
+  // A number only the escaped table has isn't given away, nor one only the folder table has.
+  assert.throws(() => adjustStringTables(main, locales, new Map([[1, 40]])), /String 40 is in map\/_Locales%2FdeDE\.w3mod%2Fwar3map\.wts but not in/);
+  assert.throws(() => adjustStringTables(main, locales, new Map([[1, 41]])), /String 41 is in map\/_Locales\/itIT\.w3mod\/war3map\.wts but not in/);
+  const r = adjustStringTables(main, locales, new Map([[1, 42]]));
+  // Each table holding 1: only its number line changed; the French table (no 1) isn't written at all.
+  assert.deepEqual(r.locales, [
+    { path: DE_ESCAPED, wts: de.replace("STRING 1\n", "STRING 42\n") },
+    { path: "map/_Locales/itIT.w3mod/war3map.wts", wts: it.replace("STRING 1\r\n", "STRING 42\r\n") },
+  ]);
 });
 
 test("a campaign's war3campaign.wts has languages' tables of its own; a map's tools never take them, nor the other way round", () => {

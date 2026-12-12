@@ -8,7 +8,8 @@ import { test } from "node:test";
 import { DialogueStrings, setDialogueString } from "./dialogue";
 import { newSound, type Sound } from "./sounds";
 import { StringTable, WtsCutError } from "../../lib/formats/wts";
-import { stringRefsInMap } from "../../lib/formats/mapdoc";
+import { stringNumbersTaken, stringRefsInMap } from "../../lib/formats/mapdoc";
+import { addLocaleStrings, isLocaleWts } from "../../lib/formats/localewts";
 import type { W3Api } from "../../extensions/api";
 
 const WTS = "\uFEFFSTRING 1\r\n{\r\nMy Map\r\n}\r\n\r\nSTRING 7\r\n// Units: H000 (Hero), Name (Name)\r\n{\r\nJaina\r\n}\r\n\r\n"
@@ -118,6 +119,31 @@ test("the strings a save adds, for the languages' tables: new ones only, with th
   setDialogueString(t, "speaker", "Uther", again, [t], []);
   again.restore([]);
   assert.deepEqual(again.added(), []);
+});
+
+test("a language's table unpacked as one escaped file: the new keys go past its numbers, and the save's new strings go into it", async () => {
+  const escaped = "map/_Locales%2FdeDE.w3mod%2Fwar3map.wts", it = "map/_Locales/itIT.w3mod/war3map.wts";
+  const de = "STRING 1\n{\nMeine Karte\n}\n\nSTRING 60\n{\nnur deutsch\n}\n", itText = "STRING 1\r\n{\r\nLa mia mappa\r\n}\r\n";
+  const files: Record<string, string> = { "map/war3map.wts": WTS, [escaped]: de, [it]: itText };
+  const w3 = { workspace: {
+    readBytes: async (p: string) => new TextEncoder().encode(files[p]),
+    readText: async (p: string) => { if (!(p in files)) throw new Error(`${p}: No such file or directory (os error 2)`); return files[p]; },
+    project: () => ({ root: "/p" }),
+  } } as unknown as W3Api;
+  // The numbers as the Sound Editor takes them (stringNumbersTaken over the file list): the escaped table's 60 too.
+  const taken = await stringNumbersTaken(w3, Object.keys(files));
+  assert.ok(taken.has(60), [...taken].join());
+  const strings = new DialogueStrings(WTS), s = spoken();
+  setDialogueString(s, "speaker", "Arthas", strings, [s], taken);
+  assert.deepEqual(s.speakerNameKey, 61);
+  // The save's tables (isLocaleWts on the file list): both forms get the new string after their own bytes.
+  const tables = Object.keys(files).filter(isLocaleWts);
+  assert.deepEqual(tables, [escaped, it]);
+  for (const path of tables) {
+    const out = addLocaleStrings(path, files[path], strings.added());
+    assert.ok(out.startsWith(files[path]), path);
+    assert.equal(new StringTable(out).get(61), "Arthas", path);
+  }
 });
 
 test("a map without war3map.wts: the first text makes the file", () => {

@@ -1,5 +1,6 @@
 // A map's per-language string tables (`map/_Locales/deDE.w3mod/war3map.wts`, one per language; the game's own melee maps
-// carry eleven, each a full copy of war3map.wts with every number translated or not). Every tool that makes or renumbers
+// carry eleven, each a full copy of war3map.wts with every number translated or not; unpacked, theirs are one escaped
+// file each, `map/_Locales%2FdeDE.w3mod%2Fwar3map.wts`, which localeTableOf reads as the same table). Every tool that makes or renumbers
 // strings of war3map.wts treats them the same way (Move Texts lib/formats/movetexts, the Sound Editor's dialogue
 // strings, Adjust Map String IDs in the Trigger Editor):
 // - a new string goes past every number of every table, so a string only a language has never shows in its place, and
@@ -18,18 +19,31 @@
 // Today's campaign tools only change strings that are there (the Campaign Editor, the campaign's Object Editor), which
 // leaves translations alone; mapdoc stringNumbersTaken numbers past a campaign's tables when given its table.
 
+import { toArchiveName } from "./archivepath";
 import { appendStrings, checkStringIds, renumberWts, StringTable, type NewString } from "./wts";
 
-/** A language's string table in the project (`map/_Locales/deDE.w3mod/war3map.wts`), any case. */
-export const LOCALE_WTS = /^map\/_locales\/[^/]+\.w3mod\/war3map\.wts$/i;
-/** A language's copy of a campaign's string table (`map/_Locales/deDE.w3mod/war3campaign.wts`), any case: the
- *  campaign's own texts (its name, chapters, the campaign's object data) by number, as a map's tables are. */
-export const LOCALE_CAMPAIGN_WTS = /^map\/_locales\/[^/]+\.w3mod\/war3campaign\.wts$/i;
+/** A language's table by archive name, `/` for `\`: `_Locales/<locale>.w3mod/war3map.wts` (a campaign's:
+ *  war3campaign.wts), any case. */
+const LOCALE_TABLE_NAME = /^_locales\/([^/]+)\.w3mod\/(war3map|war3campaign)\.wts$/i;
 
-/** Whether a project path is a language's string table of a map, war3map.wts's (either slash). */
-export const isLocaleWts = (path: string) => LOCALE_WTS.test(path.replace(/\\/g, "/"));
-/** Whether a project path is a language's string table of a campaign, war3campaign.wts's (either slash). */
-export const isLocaleCampaignWts = (path: string) => LOCALE_CAMPAIGN_WTS.test(path.replace(/\\/g, "/"));
+/** The one place that tells a language's string table by its project path (either slash), with its locale and whose
+ *  table it is: a map's war3map.wts or a campaign's war3campaign.wts. The project holds one as a folder
+ *  (`map/_Locales/deDE.w3mod/war3map.wts`, what Studio makes) or, where unpack escaped the archive name's `/` (Blizzard's
+ *  maps store their tables so), as one file (`map/_Locales%2FdeDE.w3mod%2Fwar3map.wts`): both are the archive name
+ *  `_Locales\deDE.w3mod\war3map.wts`, which is what's matched. Null for any other path. Rust: pack.rs `is_locale_table`
+ *  (on archive names, so both forms alike). */
+export function localeTableOf(path: string): { locale: string; kind: "map" | "campaign" } | null {
+  const p = path.replace(/\\/g, "/");
+  if (!/^map\//i.test(p)) return null;
+  const m = LOCALE_TABLE_NAME.exec(toArchiveName(p.slice(4)).replace(/\\/g, "/"));
+  return m ? { locale: m[1]!, kind: m[2]!.toLowerCase() === "war3map" ? "map" : "campaign" } : null;
+}
+
+/** Whether a project path is a language's string table of a map, war3map.wts's (either form, localeTableOf). */
+export const isLocaleWts = (path: string) => localeTableOf(path)?.kind === "map";
+/** Whether a project path is a language's copy of a campaign's string table, war3campaign.wts's (either form): the
+ *  campaign's own texts (its name, chapters, the campaign's object data) by number, as a map's tables are. */
+export const isLocaleCampaignWts = (path: string) => localeTableOf(path)?.kind === "campaign";
 
 /** The string table whose languages' tables are wanted: a map's or a campaign's (`map/war3map.wts`,
  *  `map/war3campaign.wts`, any case, either slash); null for any other path. */
