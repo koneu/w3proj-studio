@@ -7,7 +7,7 @@ import type { Disposable, W3Api } from "../../extensions/api";
 import { projectPath } from "../../lib/imports";
 import { isTriggerLayoutPath } from "../../lib/triggers/project";
 import {
-  CATEGORIES, fileUsages, findUsages, placedUsages, triggerUsages, unusedImportsReport, usageSummary,
+  CATEGORIES, fileUsages, findUsages, placedUsages, stringUsages, triggerUsages, unusedImportsReport, usageSummary,
   type Place, type Subject, type Usage, type UsageSources,
 } from "../../lib/usages";
 import { h, formatBytes } from "../../workbench/dom";
@@ -218,6 +218,18 @@ export function registerUsages(w3: W3Api, gather: () => Promise<MapContents>): D
     w3.commands.register("w3.usages.confirmDelete", confirmDelete),
     w3.commands.register("w3.usages.unusedImports", unusedImports),
     w3.commands.register("w3.usages.shown", () => (shown ? JSON.parse(JSON.stringify(shown)) : null)),
+    // Where the map refers to each string of war3map.wts (lib/usages.ts stringUsages): [number, usages][], ascending; and
+    // the scripts that couldn't be read (uses there are missing). The Translation Table's usage column.
+    w3.commands.register("w3.usages.strings", async () => {
+      const { s, unreadable } = await sources();
+      return { strings: [...stringUsages(s)].sort((a, b) => a[0] - b[0]), unreadable };
+    }),
+    // Opens the place of a usage (a `Place` as the usages give it) in its editor.
+    w3.commands.register("w3.usages.openPlace", (place: unknown) => {
+      const p = place as Place | null;
+      if (!p || typeof p !== "object" || typeof p.kind !== "string") throw new Error("w3.usages.openPlace takes a place of a usage.");
+      return openPlace(w3, p);
+    }),
   ];
   return {
     dispose: () => { for (const s of subs) s.dispose(); },

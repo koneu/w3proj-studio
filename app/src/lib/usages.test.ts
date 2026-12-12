@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   blankGenerated, customTextUsages, dropUsages, fileUsages, findUsages, mapInfoUsages, objectFieldUsages, objectPathUsages, placedUsages, scriptUsages,
-  triggerUsages, unusedImportsReport, usageSummary, type ObjectKind, type UsageSources,
+  stringUsages, triggerUsages, unusedImportsReport, usageSummary, type ObjectKind, type UsageSources,
 } from "./usages";
 import type { Eca, Param, TriggerFile, TriggerItem } from "./triggers/wtg";
 
@@ -141,4 +141,30 @@ test("unusedImportsReport: unused ones with their sizes, largest first, and the 
   const r = unusedImportsReport(["a.blp", "b.mdx", "c.wav", "D.BLP", "d.blp"], new Set(["c.wav"]), (p) => sizes[p.toLowerCase()] ?? 0);
   assert.deepEqual(r.rows.map((x) => x.path), ["b.mdx", "a.blp", "D.BLP"]);
   assert.equal(r.total, 517);
+});
+
+test("stringUsages: TRIGSTR_ references by number in triggers, custom text, scripts, object fields and the map info", () => {
+  const file = fileOf([
+    trigger("Talk", [eca([param(0, "PlayerNA"), param(3, "TRIGSTR_007")], [eca([param(3, "TRIGSTR_7 and TRIGSTR_008")])])], { description: "TRIGSTR_009" }),
+    trigger("Code", [], { isCustom: true }),
+  ]);
+  file.variables.push({ name: "Greeting", type: "string", unknown: 0, isArray: false, arraySize: 0, initialized: true, initialValue: "TRIGSTR_010", id: 1, parent: 0 });
+  const kinds: ObjectKind[] = [{ ext: "w3u", label: "Unit", objects: [{ id: "h001", base: "hfoo", mods: [{ field: "unam", value: "TRIGSTR_007" }, { field: "utip", value: "plain" }] }] }];
+  const found = stringUsages({
+    // One text per trigger, in their order (war3map.wct): Code's is the second.
+    triggers: file, custom: { header: null, texts: [null, "call DisplayText(\"TRIGSTR_011\")"] },
+    scripts: [{ path: "map/lib.lua", text: "a\nprint(\"TRIGSTR_012\")", generated: false }], kinds,
+    mapInfo: { name: "TRIGSTR_001", players: [{ name: "TRIGSTR_002" }], forces: [{ name: "plain" }] }, nameOf,
+  });
+  assert.deepEqual([...found.keys()].sort((a, b) => a - b), [1, 2, 7, 8, 9, 10, 11, 12]);
+  // 7: twice in trigger Talk (zero-padded and not), and the unit's name; triggers listed first.
+  assert.deepEqual(found.get(7)!.map((u) => [u.label, u.count, u.place]), [
+    ["Trigger Talk", 2, { kind: "trigger", name: "Talk" }], ["Unit: Footman (h001)", 1, { kind: "object", ext: "w3u", id: "h001", field: "unam" }]]);
+  assert.equal(found.get(9)![0].label, "Trigger Talk", "the trigger's comment");
+  assert.equal(found.get(10)![0].label, "Variable Greeting");
+  assert.deepEqual(found.get(11)![0].place, { kind: "trigger", name: "Code" });
+  assert.deepEqual(found.get(12)![0].place, { kind: "script", path: "map/lib.lua", line: 2 });
+  assert.deepEqual(found.get(2)!.map((u) => [u.label, u.place]), [["Map info: players[0].name", { kind: "info" }]]);
+  // Control: nothing refers to a number no source names.
+  assert.equal(found.has(3), false);
 });
