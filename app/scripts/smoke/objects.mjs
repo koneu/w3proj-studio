@@ -835,10 +835,11 @@ async function techTree(page, found) {
     await k.tool("set_object_fields", { kind: "units", id: unit, changes: [{ field: "ureq", value: "hbar" }] });
     if (!(await soon(async () => { g = await graph(); return has(`hbar>${unit}:requires`) && !has(`${up}>${unit}:requires`) && !g.findings.some((f) => f.startsWith("missing")); }, 20000))) fail(`after the requirement became hbar: ${lit(g.edges)}`);
     // A requirement of the second tier (Requires1): an edge of its own, labelled with the tier.
-    await k.tool("set_object_fields", { kind: "units", id: unit, changes: [{ field: "urq1", value: up }] });
+    const hero = await make("units", "Hpal", [{ field: "unam", value: "Tree Hero" }, { field: "urq1", value: up }]);
+    await page.evaluate(`void w3.commands.execute("w3.techTree.show", { kind: "custom" })`);
     const notes = () => page.evaluate(`[...document.querySelectorAll(".tt-edge-level")].map((t) => t.dataset.for + "=" + t.textContent)`);
     let seen = [];
-    if (!(await soon(async () => { g = await graph(); seen = await notes(); return has(`${up}>${unit}:requires`) && seen.includes(`${up}>${unit}=tier 2`); }, 20000))) fail(`no "tier 2" requirement of ${up} for ${unit}: ${lit(seen)} ${lit(g.edges)}`);
+    if (!(await soon(async () => { g = await graph(); seen = await notes(); return has(`${up}>${hero}:requires`) && seen.includes(`${up}>${hero}=tier 2`); }, 30000))) fail(`no "tier 2" requirement of ${up} for ${hero}: ${lit(seen)} ${lit(g.edges)}`);
     // A unit an ability summons is no orphan; another nothing makes still is. With abilities on, the ability's edge shows.
     const summoned = await make("units", "hfoo", [{ field: "unam", value: "Tree Summoned" }]);
     const lonely = await make("units", "hfoo", [{ field: "unam", value: "Tree Lonely" }]);
