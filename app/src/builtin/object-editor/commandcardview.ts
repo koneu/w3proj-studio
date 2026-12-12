@@ -12,9 +12,10 @@ import type { Obj } from "./objectlist";
 import { objectKey } from "./objectlist";
 import type { tooltipRefs } from "./tooltiprefs";
 
-/** What the user chose to look at; it belongs to one object, another starts afresh (`syncCardUi`). */
+/** What the user chose to look at; it belongs to one object, another starts afresh (`syncCardUi`). The section starts
+ *  closed (its header carries the problem count): open, it pushed the fields a grid's height down. */
 export interface CardUi { key: string | null; card: CardId; selected: string | null; hover: string | null; level: number; open: boolean }
-export const freshCardUi = (): CardUi => ({ key: null, card: "main", selected: null, hover: null, level: 1, open: true });
+export const freshCardUi = (): CardUi => ({ key: null, card: "main", selected: null, hover: null, level: 1, open: false });
 export function syncCardUi(ui: CardUi, key: string): void {
   if (ui.key !== key) Object.assign(ui, freshCardUi(), { key, open: ui.open });
 }
