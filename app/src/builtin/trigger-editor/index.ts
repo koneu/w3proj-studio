@@ -314,6 +314,16 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       if (!view.editable) throw new Error("This trigger file can't be changed here.");
       return kind === "trigger" ? view.triggerAction(name, action, typeof to === "string" ? to.trim() : "") : view.variableAction(name, action, typeof to === "string" ? to.trim() : "");
     }),
+    // Cinematic: Show Timeline: the selected trigger's actions on a time line in the terrain view (opened first), with a
+    // scrubber and Play. Said plainly, and nothing shown, when no trigger is selected or it has nothing to time.
+    w3.commands.register("w3.triggers.cinematicTimeline", async () => {
+      const picked = openView?.selectedTrigger();
+      if (!picked) {
+        void w3.window.showInfo("Select a GUI trigger in the Trigger Editor first: Cinematic: Show Timeline lays its actions out on a time line.");
+        return "No trigger selected.";
+      }
+      return w3.commands.execute("w3.terrain.cinematicShow", picked);
+    }),
     w3.commands.register("w3.triggers.convertToCustomText", async () => {
       if (!openView) throw new Error("Open the Trigger Editor and select a GUI trigger first.");
       await openView.convertSelected();
@@ -985,6 +995,13 @@ class TriggerView {
       this.texts.set(now, text);
     });
     return true;
+  }
+
+  /** The selected trigger (GUI or custom script, not a comment): its id and name, for Cinematic: Show Timeline; null when
+   *  something else is selected. */
+  selectedTrigger(): { id: number; name: string } | null {
+    const it = this.find(this.selected);
+    return it && "ecas" in it && it.type !== 16 ? { id: it.id, name: it.name } : null;
   }
 
   /** Rename (to `to`) or delete the trigger or comment-free tree item `name` (w3.triggers.itemAction). */
@@ -1728,7 +1745,8 @@ class TriggerView {
       const copy = (as: "text" | "script") => () => { this.copyToClipboard(as, false).catch((err) => this.w3.window.showError(String((err as Error).message ?? err))); };
       items.push(...(items.length ? ["-" as const] : []),
         ...(isGuiTrigger(trig) ? [{ label: "Copy As Text", run: copy("text") }] : []),
-        { label: "Copy As Script", run: copy("script") });
+        { label: "Copy As Script", run: copy("script") },
+        "-", { label: "Cinematic: Show Timeline", run: () => { void this.w3.commands.execute("w3.triggers.cinematicTimeline"); } });
     }
     if (items.length) this.w3.window.showContextMenu({ x: e.clientX, y: e.clientY }, items);
   }

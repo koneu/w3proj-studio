@@ -44,6 +44,10 @@ export interface ViewCommands {
   /** Replay: Open Recorded Test…'s recording (lib/recording.ts, from the folder `from`) shown on the Replay layer, with a
    *  replay opened before: unit paths and deaths. As openReplay. */
   openRecording(rec: Recording, from: string): string | null;
+  /** Cinematic: Show Timeline: the GUI trigger `ref` laid out on a time line in a strip along the bottom of the view, with a
+   *  scrubber and Play / Pause that move the view's camera (cinematiclayer.ts). Null when shown, else the plain reason it
+   *  isn't (custom script, no cinematic action, no such trigger). */
+  showCinematic(ref: { id: number; name: string }): Promise<string | null>;
   /** The Replay layer's scrubber (orders up to `upToMs`) and heat map box, as a person sets them. */
   setReplay(opts: { upToMs?: number; heat?: boolean }): void;
   /** Lighting, Weather and Fog Effects, which are settings: as toggleLayer. */
@@ -82,6 +86,8 @@ export interface ViewCommands {
   /** What is chosen and what is shown (game view sets the choice aside), for the status line and tests; `sunShadows`
    *  the last frame's real shadows (HD: cast or not, the shadow map's texel on the ground, how many objects cast). */
   state(): Omit<ViewSet, "lighting" | "fog" | "weather"> & { gameView: boolean; shown: Shown; camera: { target: [number, number, number]; distance: number; yaw: number; pitch: number; fov: number; aspect: number; farZ: number; roll: number; nearZ: number | null }; sunShadows: { drawn: boolean; texel: number; casters: number }; shadowImages: number;
+    /** The Cinematic timeline strip (cinematiclayer.ts). */
+    cinematic: import("./cinematiclayer").CinematicState;
     /** Whether shadows are drawn: View > Shadows, or game view (which draws them whatever that says). */
     shadowsDrawn: boolean;
     /** The minimap panel: shown, its picture in, the view's outline on it (picture pixels). */

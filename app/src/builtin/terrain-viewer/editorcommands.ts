@@ -310,6 +310,21 @@ export function registerEditorCommands(w3: W3Api, host: TerrainHost): Disposable
       if (found.rec.stopped) void w3.window.showInfo(`Recording read in part: ${found.rec.stopped}.`);
       return true;
     }),
+    // Cinematic: Show Timeline (the Trigger Editor's command and context menu run this with the selected trigger): the trigger
+    // `{ id, name }` on a time line in the terrain view (opened first), with a scrubber and Play. Null when shown, else the
+    // plain reason it isn't (custom script, no cinematic action), which is also said.
+    w3.commands.register("w3.terrain.cinematicShow", async (given?: unknown) => {
+      const ref = given as { id?: unknown; name?: unknown } | undefined;
+      if (typeof ref?.id !== "number" || typeof ref.name !== "string") throw new Error("w3.terrain.cinematicShow takes a trigger as { id, name }.");
+      const project = w3.workspace.project();
+      if (!project) throw new Error("Open or import a project first.");
+      const same = () => w3.workspace.project()?.root === project.root;
+      const view = await frontView(same);
+      if (!view) return null;
+      const why = await view.showCinematic({ id: ref.id, name: ref.name });
+      if (why && same()) void w3.window.showInfo(why);
+      return why;
+    }),
     // So do the view's key commands, run otherwise than by their keys in the view.
     ...[...KEY_COMMANDS].map((id) => w3.commands.register(id, () => {
       const path = w3.editors.activePath();

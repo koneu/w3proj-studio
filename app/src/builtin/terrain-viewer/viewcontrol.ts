@@ -15,7 +15,7 @@ import { h } from "../../workbench/dom";
 import { runLayerJobs } from "./layerjobs";
 import { heightColors } from "./aitools";
 import { cameraMarkerMesh } from "../../lib/terrain/cameramodel";
-import { cameraMarkers, type CameraObject, type ViewClipping } from "../../lib/terrain/cameras";
+import { cameraMarkers, lookCamera, type CameraObject, type ViewClipping } from "../../lib/terrain/cameras";
 import { readMapDoc } from "../../lib/formats/mapdoc";
 import { NEUTRAL_HOSTILE } from "./dropsview";
 import { CAMP_RANGE, type TypeFacts } from "./unitprops";
@@ -26,11 +26,14 @@ import { matchPlaced, type PlacedLike } from "../../lib/terrain/pickmatch";
 import { toolbarBoxes } from "./toolbar";
 import { setSwitch } from "./switches";
 import { type CornerArea } from "../../lib/terrain/fragment";
-import { type TerrainToolGroupInstance, type TerrainEditorHandle } from "../../extensions/services";
+import { TRIGGERS_SERVICE, type TerrainToolGroupInstance, type TerrainEditorHandle, type TriggersService } from "../../extensions/services";
 import { ANALYSIS_LAYERS, createAnalysis } from "./analysislayer";
 import { createMapDiff } from "./mapdifflayer";
 import { commitOf, readBase } from "./mapdiffsource";
 import { createReplayLayer } from "./replaylayer";
+import { createCinematicStrip } from "./cinematiclayer";
+import { readCinematicSource } from "./cinematicsource";
+import { stateOfView, viewOfState } from "./cinematicview";
 import { type WalkSource } from "./meleefacts";
 import { type ViewShadows } from "./viewshadows";
 import { type MinimapPanel } from "./minimappanel";
@@ -296,6 +299,33 @@ export function createViewControl(sess: TerrainSession, d: ViewControlHost) {
   /** The regions of the Regions layer: the Region Editor's, unsaved edits included, else the saved file. */
   const regionsNow = () => layerRegions(groupInsts.values(),
     async () => (await readMapDoc<{ regions?: RegionBox[] }>(w3, "map/war3map.w3r.json"))?.regions ?? []);
+  /** The Cinematic timeline (cinematiclayer.ts): a GUI trigger's actions on a time line along the bottom of the view; its
+   *  Play and scrubber move the view's camera, Stop and closing put it back. */
+  let cinematicSaved: { view: ReturnType<typeof handle.view>; roll: number; nearZ: number | null; lens: typeof renderer.lens } | null = null;
+  const cinematic = createCinematicStrip({
+    readSource: (ref) => readCinematicSource(w3, ref, async () => (await camerasNow()).map((c) => {
+      // A free camera is looked through from its eye (lookCamera), as the Camera Editor does; roll and far clip are the file's.
+      const o = lookCamera(c, groundUnder) as CameraObject & { roll?: number; farZ?: number };
+      return { name: o.name ?? "", targetX: o.targetX, targetY: o.targetY, zOffset: o.zOffset, rotation: o.rotation, angleOfAttack: o.angleOfAttack,
+        distance: o.distance, roll: o.roll, fieldOfView: o.fieldOfView, farZ: o.farZ };
+    }), () => !sess.disposed),
+    camera: () => {
+      cinematicSaved = { view: handle.view(), roll: renderer.roll, nearZ: renderer.nearZ, lens: renderer.lens };
+      return stateOfView({ ...cinematicSaved.view, roll: renderer.roll }, handle.aspect(), groundUnder, renderer.farZ);
+    },
+    look: (s) => { if (!sess.disposed) handle.setView(viewOfState(s, handle.aspect(), groundUnder)); },
+    restore: () => {
+      const saved = cinematicSaved;
+      cinematicSaved = null;
+      if (saved && !sess.disposed) handle.setView({ ...saved.view, roll: saved.roll, nearZ: saved.nearZ ?? undefined, ...(saved.lens ? { lens: saved.lens } : {}) });
+    },
+    openAction: (ref, path) => { void w3.commands.execute("w3.triggers.reveal", ref.name, { id: ref.id, path }).catch((e) => void w3.window.showInfo(`Couldn't open the trigger ${ref.name}: ${String(e)}`)); },
+    onEdit: (listener) => {
+      let off: (() => void) | null = null, gone = false;
+      void w3.services.get<TriggersService>(TRIGGERS_SERVICE).then((s) => { if (gone) return; const sub = s.onDidEdit(listener); off = () => sub.dispose(); }).catch(() => {});
+      return () => { gone = true; off?.(); };
+    },
+  });
   /** The ground layers drawn (groundLayersDrawn): those shown, except the one the active tab draws itself. */
   const groundLayersOn = () => groundLayersDrawn(shown, d.activeGroup);
   const layersAfterBorder = () => { if (anyGroundLayer(shown)) void refreshLayers(); };
@@ -609,10 +639,15 @@ export function createViewControl(sess: TerrainSession, d: ViewControlHost) {
       return null;
     },
     setReplay: (opts) => replay.set(opts),
+    showCinematic: async (ref) => {
+      if (sess.disposed) return "The terrain editor was closed.";
+      // Game view shows it too: the camera and the overlay are the view's own.
+      return cinematic.show(ref);
+    },
     cycleTerrain: () => refusedInGameView() ?? (setTerrain(nextTerrainLook(viewState.terrain)), viewState.terrain),
     toggleGrid: (size) => refusedInGameView() ?? (setGrid(toggleGrid(viewState.grid, size)), viewState.grid),
     cycleGrid: () => refusedInGameView() ?? (setGrid(nextGrid(viewState.grid)), viewState.grid),
-    state: () => ({ ...viewState, ...byTabNow(), gameView: gameViewOn(), light: { terrain: renderer.terrainLight, unit: renderer.unitLight }, shown: { ...shown, ...byTabNow() }, analysis: analysis.state(), mapDiff: mapDiff.state(), replay: replay.state(), camera: { target: [...renderer.target] as [number, number, number], distance: renderer.distance, yaw: renderer.yaw, pitch: renderer.pitch, fov: renderer.fov, aspect: canvas.clientWidth / Math.max(1, canvas.clientHeight), farZ: renderer.farZ, roll: renderer.roll, nearZ: renderer.nearZ }, sunShadows: { ...renderer.sunShadowState }, shadowImages: viewShadows.stampCount, shadowsDrawn: renderer.showShadows, minimap: d.minimapPanel.state(), unitModels: renderer.batches.filter((b) => b.group === "units").flatMap((b) => b.instances.map((i) => ({ model: i.pick?.model ?? b.gpu.model.name, picked: !!i.pick, x: i.world[12], y: i.world[13], z: i.world[14], variant: b.gpu.variant ?? 0, phase: i.phase ?? 0 }))), shapes: renderer.shapeCounts(), rings: renderer.ringCounts(), selection: selectedEntries().map((p) => ({ id: p.id, position: [...p.position] })),
+    state: () => ({ ...viewState, ...byTabNow(), gameView: gameViewOn(), light: { terrain: renderer.terrainLight, unit: renderer.unitLight }, shown: { ...shown, ...byTabNow() }, analysis: analysis.state(), mapDiff: mapDiff.state(), replay: replay.state(), camera: { target: [...renderer.target] as [number, number, number], distance: renderer.distance, yaw: renderer.yaw, pitch: renderer.pitch, fov: renderer.fov, aspect: canvas.clientWidth / Math.max(1, canvas.clientHeight), farZ: renderer.farZ, roll: renderer.roll, nearZ: renderer.nearZ }, sunShadows: { ...renderer.sunShadowState }, shadowImages: viewShadows.stampCount, cinematic: cinematic.state(), shadowsDrawn: renderer.showShadows, minimap: d.minimapPanel.state(), unitModels: renderer.batches.filter((b) => b.group === "units").flatMap((b) => b.instances.map((i) => ({ model: i.pick?.model ?? b.gpu.model.name, picked: !!i.pick, x: i.world[12], y: i.world[13], z: i.world[14], variant: b.gpu.variant ?? 0, phase: i.phase ?? 0 }))), shapes: renderer.shapeCounts(), rings: renderer.ringCounts(), selection: selectedEntries().map((p) => ({ id: p.id, position: [...p.position] })),
       foliageDrawn: foliageState(), popcornDrawn: { ...renderer.popcornDrawn }, weatherDrawn: { ...renderer.weatherDrawn }, groundLights: { ...renderer.groundLights } }),
   };
   const setTerrain = (t: TerrainLook) => { viewState.terrain = t; applyView(); };
@@ -643,9 +678,12 @@ export function createViewControl(sess: TerrainSession, d: ViewControlHost) {
     diffLegend: mapDiff.legend,
     /** The Replay layer's legend (its scrubber and heat map box), for the view's stage. */
     replayLegend: replay.legend,
+    /** The Cinematic timeline's strip and the overlay it draws over the view (fade, letterbox, subtitle), for the view's stage. */
+    cinematicStrip: cinematic.el,
+    cinematicOverlay: cinematic.overlay,
     /** What is drawn now (the choice, or game view's). */
     shownNow: () => shown,
     /** The editor closed: a layer picture still due, or being made, isn't drawn any more. */
-    disposeLayers: () => { compareSeq++; clearTimeout(layerTimer); clearInterval(lightsPulseTimer); layerSeq++; replay.dispose(); },
+    disposeLayers: () => { compareSeq++; clearTimeout(layerTimer); clearInterval(lightsPulseTimer); layerSeq++; replay.dispose(); cinematic.dispose(); },
   };
 }

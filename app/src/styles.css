@@ -523,6 +523,34 @@ input[type="color"] { width: 44px; height: 26px; padding: 0 2px; background: var
 .replay-trace-time { font-variant-numeric: tabular-nums; flex: none; }
 .replay-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .replay-count { color: #ccc; font-variant-numeric: tabular-nums; }
+/* The Cinematic timeline: a strip along the bottom of the view (scrubber, Play / Pause, the actions in the order they run),
+   and the overlay it draws over the view (fade, letterbox bars, subtitle), which never takes the pointer. */
+.cinematic-strip { position: absolute; left: 0; right: 0; bottom: 0; max-height: 40%; display: flex; flex-direction: column; padding: 4px 8px; font-size: 12px; color: #fff; background: rgba(0, 0, 0, 0.8); z-index: 3; }
+.cinematic-strip[hidden], .cinematic-overlay[hidden], .cinematic-subtitle[hidden], .cinematic-note[hidden] { display: none; }
+.cinematic-head { display: flex; align-items: center; gap: 8px; }
+.cinematic-title { font-weight: 600; white-space: nowrap; }
+.cinematic-scrub { flex: 1; min-width: 80px; }
+.cinematic-time { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.cinematic-close { margin-left: auto; }
+.cinematic-note { margin: 2px 0; color: #ffd21f; }
+.cinematic-list { overflow-y: auto; margin-top: 2px; }
+.cinematic-entry { display: flex; align-items: center; gap: 6px; width: 100%; padding: 1px 2px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.cinematic-entry:hover, .cinematic-entry:focus-visible { background: rgba(255, 255, 255, 0.15); }
+.cinematic-entry.later { opacity: 0.5; }
+.cinematic-entry.running { background: rgba(255, 210, 31, 0.25); }
+.cinematic-entry.unknown .cinematic-label, .cinematic-entry.noted .cinematic-label { font-style: italic; }
+.cinematic-entry.tick, .cinematic-entry.branch { color: #bbb; }
+.cinematic-at { font-variant-numeric: tabular-nums; flex: none; width: 4.5em; }
+.cinematic-mark { flex: none; width: 1.5em; text-align: center; }
+.cinematic-label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cinematic-end { margin-top: 2px; color: #ffd21f; }
+.cinematic-overlay { position: absolute; inset: 0; pointer-events: none; z-index: 2; overflow: hidden; }
+.cinematic-fade { position: absolute; inset: 0; opacity: 0; }
+.cinematic-bar { position: absolute; left: 0; right: 0; height: 0; background: #000; transition: height 0.3s; }
+.cinematic-bar.top { top: 0; }
+.cinematic-bar.bottom { bottom: 0; }
+.cinematic-overlay.letterbox .cinematic-bar { height: 12%; }
+.cinematic-subtitle { position: absolute; left: 10%; right: 10%; bottom: 14%; text-align: center; font-size: 16px; color: #fff; text-shadow: 0 0 3px #000, 0 0 3px #000; }
 /* The map comparison's legend sits at the bottom right, clear of the Analysis legend at the top. */
 .terrain-legend.diff-legend { top: auto; bottom: 10px; width: 240px; }
 .terrain-legend-row { display: flex; align-items: center; gap: 6px; margin-top: 2px; }

@@ -1,7 +1,7 @@
 // The app smoke test's checks of the terrain viewer: cameras, view modes and commands, toolbars, weather, and the editing by hand.
 // app-smoke.mjs runs them: its runner, shared helpers, --only map and CHECKS table are there.
 
-import { cli, closeTerrainSettings, countFrames, existsSync, fixtureTriggerData, framesDrawn, game, Hands, hash,
+import { cli, closeTerrainSettings, countFrames, editTriggerTree, existsSync, fixtureTriggerData, framesDrawn, game, Hands, hash,
   heightKit, join, limits, lit, mapFileExists, mapFileThere, mapPicture, mcpTool, meanColour, mkdirSync, NEW_MAPS,
   openTerrainSettings, pixelsApart, plainGridView, readDiskFile, readFileSync, readMapFile, readMapJson, readTriggerTree,
   relative, resetViewSettings, resolve, restoreWindow, retype, rmSync, run, settled, settledMapPicture, sleep, soon, spawnSync,
@@ -3416,6 +3416,121 @@ async function testTrace(page, found) {
   }
 }
 
+/** Cinematic: Show Timeline (cinematiclayer.ts, lib/triggers/cinematic.ts): a GUI trigger of two camera objects (apply the
+ *  first, wait 2 s, apply the second over 3 s, a transmission of 2.5 s that waits, a fade out) laid out in the terrain
+ *  view's strip: its entries and total length; the scrubber inside the second move puts the view's camera between the two
+ *  cameras and shows the subtitle, further on the fade; Stop gives the camera back; Play flies to the end and stops
+ *  there; a click on an entry selects that action in the Trigger Editor; an edit of the wait there lays the timeline out
+ *  again without reopening. A custom script trigger, and one without a cinematic action, are answered plainly. */
+async function cinematicTimeline(page, found) {
+  const fail = (what) => found.push(`cinematic timeline: ${what}`);
+  const k = await heightKit(page, "CinematicTimeline");
+  try {
+    const cin = async () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).editors.get("map/war3map.w3e.txt")?.viewCommands?.state()?.cinematic ?? null)()`);
+    const view = async () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).editors.get("map/war3map.w3e.txt")?.viewCommands?.state()?.camera ?? null)()`);
+    const near = (a, b, tol) => Math.abs(a - b) <= tol;
+    const call = (name, params = []) => ({ type: 2, value: name, call: { kind: 3, name, hasParams: true, params, trailer: 0 } });
+    const val = (value) => ({ type: 3, value }), pre = (value) => ({ type: 0, value }), variable = (value) => ({ type: 1, value });
+    const action = (name, params) => ({ kind: 2, name, enabled: true, params, children: [] });
+    const apply = (camera, seconds) => action("CameraSetupApplyForPlayer", [pre("CameraApply"), variable(`gg_cam_${camera}`), pre("Player00"), val(seconds)]);
+    const infos = () => page.evaluate(`window.__cinInfos`);
+    await page.evaluate(`(() => { window.__cinInfos = []; w3.window.showInfo = async (m) => { window.__cinInfos.push(String(m)); }; })()`);
+    // Two camera objects far apart, and the triggers.
+    await k.tool("set_camera", { name: "Cin One", target: [-1000, -800], distance: 1500 });
+    await k.tool("set_camera", { name: "Cin Two", target: [800, 600], distance: 2500 });
+    const gui = (name, ecas) => ({ name, ecas });
+    const triggers = [
+      gui("Intro Cinematic", [apply("Cin_One", "0.00"), action("TriggerSleepAction", [val("2.00")]), apply("Cin_Two", "3.00"),
+        action("TransmissionFromUnitWithNameBJ", [call("GetPlayersAll"), call("GetLastCreatedUnit"), val("Arthas"), pre("SoundNull"), val("Hello there"), pre("AddSetToSet"), val("2.50"), pre("WaitDontWait")]),
+        action("CinematicFadeBJ", [pre("FadeTypeOptionFadeOut"), val("1.00"), pre("CineFilterTextureBlack"), val("0.00"), val("0.00"), val("0.00"), val("0.00")])]),
+      gui("Only Waiting", [action("TriggerSleepAction", [val("1.00")])]),
+    ];
+    for (const t of triggers) await k.tool("create_script_trigger", { name: t.name, script: "" });
+    await k.tool("create_script_trigger", { name: "Plain Script", script: "// nothing cinematic\n" });
+    await editTriggerTreeOf(page, triggers);
+    await page.evaluate(`w3.workspace.refresh()`);
+    // The trigger selected in the Trigger Editor (its category opened), as a click on its row.
+    const select = async (name) => {
+      await page.evaluate(`w3.commands.execute("w3.triggers.reveal", ${lit(name)})`);
+      await until("the trigger", () => page.evaluate(`w3.editors.activePath() === "map/triggers" && document.querySelector("input.trig-name")?.value === ${lit(name)}`), 20000);
+    };
+    // A custom script trigger and one with nothing to show: said plainly, no strip.
+    for (const [name, want] of [["Plain Script", /custom script/], ["Only Waiting", /no cinematic action/]]) {
+      await select(name);
+      await page.evaluate(`window.__cinInfos.length = 0`);
+      const answered = await page.evaluate(`w3.commands.execute("w3.triggers.cinematicTimeline").then((v) => v, (e) => "error: " + String(e))`);
+      if (typeof answered !== "string" || !want.test(answered) || !want.test((await infos()).join(" | "))) fail(`${name}: answered ${lit(answered)}, said ${lit(await infos())}`);
+      if ((await cin())?.open) fail(`${name} opened a timeline`);
+    }
+
+    // The timeline of the intro, from the palette command on the selected trigger.
+    await select("Intro Cinematic");
+    const before = await view();
+    const shown = await page.evaluate(`w3.commands.execute("w3.triggers.cinematicTimeline").then((v) => v, (e) => "error: " + String(e))`);
+    if (shown !== null) return fail(`Cinematic: Show Timeline answered ${lit(shown)}`);
+    let s;
+    await until("the timeline", async () => (s = await cin())?.open && s.entries === 5, 20000).catch(async () => fail(`after the command: ${lit(await cin())}`));
+    if (s?.trigger !== "Intro Cinematic" || !near(s.total, 5.5, 1e-6) || s.end !== null) fail(`the timeline: ${lit(s)} (5 entries, 5.5 s, no end marker)`);
+    const entries = () => page.evaluate(`[...document.querySelectorAll(".cinematic-strip .cinematic-entry")].map((e) => ({ kind: e.dataset.kind, action: e.dataset.action, text: e.textContent }))`);
+    const list = await entries();
+    if (lit(list.map((e) => e.kind)) !== lit(["camera", "wait", "camera", "transmission", "fade"])) fail(`the entries: ${lit(list)}`);
+    if (!list[3]?.text.includes("Arthas") || !list[3].text.includes("2.50 s") || !list[2]?.text.includes("0:02.0") || !list[2].text.includes("3.00 s")) fail(`an entry's text: ${lit(list)}`);
+
+    // Scrubbed to 3.5 s: half way through the second move (from 2 s over 3 s), the transmission running.
+    const scrub = (t) => page.evaluate(`(() => { const r = document.querySelector(".cinematic-strip input[type=range]"); r.value = ${lit(String(t))}; r.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+    await scrub(3.5);
+    let cam;
+    await until("the camera in the second move", async () => { cam = await view(); return near(cam.distance, 2000, 3); }, 20000)
+      .catch(() => fail(`at 3.5 s the camera is ${lit(cam)}: distance 2000 expected`));
+    if (!cam || !near(cam.target[0], -100, 3) || !near(cam.target[1], -100, 3) || cam.target[0] <= -1000 || cam.target[0] >= 800) fail(`at 3.5 s the camera target ${lit(cam?.target)} isn't half way between the cameras (-100, -100)`);
+    const subtitle = () => page.evaluate(`(() => { const e = document.querySelector(".cinematic-subtitle"); return e && !e.hidden ? e.textContent : null; })()`);
+    if (!/Arthas: Hello there/.test((await subtitle()) ?? "")) fail(`the subtitle at 3.5 s is ${lit(await subtitle())}`);
+    if (!near((await cin()).time, 3.5, 0.01) || !(await cin()).camera) fail(`the state at 3.5 s: ${lit(await cin())}`);
+    // 5 s: the fade out (from 4.5 s over 1 s) is half dark, the transmission is over.
+    await scrub(5);
+    await until("the fade", async () => near((await cin()).fade, 0.5, 0.02), 10000).catch(async () => fail(`at 5 s the fade is ${lit((await cin()).fade)}`));
+    if ((await subtitle()) !== null) fail("the subtitle is still there at 5 s");
+    // Stop: the camera as the view had it, the overlay gone.
+    await page.evaluate(`document.querySelector(".cinematic-stop").click()`);
+    await until("the camera back", async () => { cam = await view(); return near(cam.distance, before.distance, 1e-3); }, 10000).catch(() => fail(`after Stop the camera is ${lit(cam)}, it was ${lit(before)}`));
+    if (cam && (!before.target.every((v, i) => near(cam.target[i], v, 1e-3)) || !near(cam.yaw, before.yaw, 1e-6) || !near(cam.pitch, before.pitch, 1e-6) || !near(cam.fov, before.fov, 1e-6))) fail(`after Stop the camera is ${lit(cam)}, it was ${lit(before)}`);
+    if ((await cin()).fade !== 0 || (await cin()).time !== 0 || (await cin()).camera !== null) fail(`after Stop: ${lit(await cin())}`);
+
+    // Play: flies on its own to the end and stops there with the second camera.
+    await page.evaluate(`document.querySelector(".cinematic-play").click()`);
+    await until("playing", async () => (await cin()).playing && (await cin()).time > 0, 20000).catch(async () => fail(`Play: ${lit(await cin())}`));
+    await until("the end of the cinematic", async () => !(await cin()).playing, 60000).catch(async () => fail(`Play never ended: ${lit(await cin())}`));
+    s = await cin();
+    cam = await view();
+    if (!near(s.time, s.total, 1e-6) || !near(cam.distance, 2500, 2) || !near(cam.target[0], 800, 2) || !near(cam.target[1], 600, 2)) fail(`at the end: ${lit(s)}, camera ${lit(cam)}`);
+    await page.evaluate(`document.querySelector(".cinematic-stop").click()`);
+    await until("the camera back again", async () => near((cam = await view()).distance, before.distance, 1e-3), 10000).catch(() => fail(`after Play and Stop the camera is ${lit(cam)}`));
+
+    // A click on the wait's entry selects that action in the Trigger Editor.
+    await page.evaluate(`document.querySelector('.cinematic-entry[data-action="TriggerSleepAction"]').click()`);
+    await until("the wait selected in the Trigger Editor", () => page.evaluate(`w3.editors.activePath() === "map/triggers" && document.querySelector("input.trig-name")?.value === "Intro Cinematic" && /Wait/.test(document.querySelector(".trig-eca.active")?.textContent ?? "")`), 20000)
+      .catch(async () => fail(`the click left ${lit(await page.evaluate(`({ tab: w3.editors.activePath(), active: document.querySelector(".trig-eca.active")?.textContent ?? null })`))}`));
+    // The wait changed to 4 s in the Trigger Editor (unsaved): the timeline is laid out again, without reopening.
+    await page.evaluate(`document.querySelector(".trig-eca.active .trig-param").click()`);
+    await until("the value dialog", () => page.evaluate(`!!document.querySelector(".trig-dialog-body input.picker-search")`), 20000);
+    await page.evaluate(`(() => { const e = document.querySelector(".trig-dialog-body input.picker-search"); e.value = "4"; e.dispatchEvent(new Event("input", { bubbles: true })); document.querySelector(".trig-dialog-body .primary").click(); })()`);
+    await until("the timeline of the longer wait", async () => near((await cin()).total, 7.5, 1e-6), 20000).catch(async () => fail(`after the wait became 4 s: ${lit(await cin())} (7.5 s expected)`));
+    const again = await entries();
+    if (!again[1]?.text.includes("4 s") || again.length !== 5) fail(`the wait's entry after the edit: ${lit(again)}`);
+    if (!(await page.evaluate(`w3.editors.isDirty("map/triggers")`))) fail("the edit of the wait isn't unsaved in the Trigger Editor (control)");
+  } catch (e) { fail(e.message); } finally {
+    await k.save().catch(() => {});
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+    await restoreWindow(page);
+  }
+}
+
+/** Gives the triggers of `list` ({ name, ecas }), made as script triggers first, GUI actions and an event each. */
+async function editTriggerTreeOf(page, list) {
+  const events = [{ kind: 0, name: "MapInitializationEvent", enabled: true, params: [], children: [] }];
+  await editTriggerTree(page, `for (const g of ${lit(list)}) { const t = file.items.find((i) => i.name === g.name); t.isCustom = false; t.ecas = [...${lit(events)}, ...g.ecas]; }`);
+}
+
 /** The Fairness Report per Start command (fairnesstab.ts): two start locations, a mine at each and a camp of two creeps
  *  against one of three: the tab has a column per start and a row per measure, marks what differs beyond the tolerance
  *  (15 %, stated in the view, and the setting changes it), and a click on a cell moves the terrain camera to its spot.
@@ -3480,5 +3595,5 @@ async function fairnessReport(page, found) {
   }
 }
 
-export { analysisLayers, fairnessReport, replayFolder, mapDiff, atmosphereTools, byHand, cameraEditing, cameraMouseDrags, fogOverSkyAndParticles, fpsOverlay, gridDefault, groundLights, hdWeather, heightsLimits,
+export { analysisLayers, cinematicTimeline, fairnessReport, replayFolder, mapDiff, atmosphereTools, byHand, cameraEditing, cameraMouseDrags, fogOverSkyAndParticles, fpsOverlay, gridDefault, groundLights, hdWeather, heightsLimits,
   replayLayer, terrainSelectCameras, terrainTabKeys, testRecorder, testTrace, toggleGroups, toolbarNarrow, viewCommands, viewModes };

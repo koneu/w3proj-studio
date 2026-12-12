@@ -89,7 +89,7 @@ import { areaLevels, areaReplaceCt0, ashenvaleCliffs, cliffTypeList, heightsPres
   terrainWiring, tileCleanup, tilesetUnreadable, tilesInPlace, tileTemplate, turtleCliffSave, verify3Steps,
   waterPathing, waterTools, wholeMapGround } from "./smoke/terrain.mjs";
 import { heightMapTools, terraceTools } from "./smoke/terrain-shapes.mjs";
-import { analysisLayers, fairnessReport, mapDiff, atmosphereTools, byHand, cameraEditing, cameraMouseDrags, fogOverSkyAndParticles, fpsOverlay, gridDefault, groundLights, hdWeather, heightsLimits,
+import { analysisLayers, cinematicTimeline, fairnessReport, mapDiff, atmosphereTools, byHand, cameraEditing, cameraMouseDrags, fogOverSkyAndParticles, fpsOverlay, gridDefault, groundLights, hdWeather, heightsLimits,
   replayFolder, replayLayer, terrainSelectCameras, terrainTabKeys, testRecorder, testTrace, toggleGroups, toolbarNarrow, viewCommands, viewModes } from "./smoke/terrain-view.mjs";
 import { jassLiveNames, keptScriptStarts, luaGuiTriggers, luaNames, scriptGenerated, scriptGuard, scriptQuestionsOnSwitch,
   leakLint, triggerCodeWarning, triggerFolders, triggerMultiSelect, triggerParamColorTools, triggersAndAi, triggerTemplates, triggerTree,
@@ -961,6 +961,7 @@ async function run() {
         chapterObjects,
         chapterTerrainInCampaign,
         checkpointsView,
+        cinematicTimeline,
         classicRefusal,
         cliCheck,
         cliffLevelSpecials,
@@ -1433,6 +1434,7 @@ const CHECKS = [
   [leakLint, "leak lint"],
   [analysisLayers, "analysis layers"],
   [fairnessReport, "fairness report per start"],
+  [cinematicTimeline, "cinematic timeline"],
   [mapDiff, "map diff"],
   [replayFolder, "replay folder"],
   [replayLayer, "replay layer"],
