@@ -77,6 +77,8 @@ pub(crate) enum Field {
     Fields(fn(&str) -> Field),
     /// A list of entries by identity (`List`).
     List(&'static List),
+    /// A GUI trigger's ECAs (`super::ecas`).
+    Ecas,
 }
 
 /// A list of entries merged by identity.
@@ -111,6 +113,13 @@ pub(crate) fn field3(ctx: &mut Ctx, rule: Field, id: &str, label: &str, base: Op
             let label = label.trim_start_matches(": ");
             let within = if label.contains(": ") { label } else { "" };
             Some(Value::Array(list3(ctx, id, within, list, b.and_then(Value::as_array).unwrap_or(&empty), o, t, renumber)))
+        }
+        (Field::Ecas, b, Some(Value::Array(o)), Some(Value::Array(t))) if b.is_none_or(Value::is_array) => {
+            let empty = Vec::new();
+            match super::ecas::ecas3(ctx, id, label, b.and_then(Value::as_array).unwrap_or(&empty), o, t) {
+                Some(merged) => Some(Value::Array(merged)),
+                None => ctx.conflict(id, label, base.is_some(), ours, theirs, &preview),
+            }
         }
         _ => ctx.conflict(id, label, base.is_some(), ours, theirs, &preview),
     }

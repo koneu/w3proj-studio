@@ -380,7 +380,10 @@ To let git merge the unpacked map by entry instead of by line, set up the merge 
 `w3proj git-setup MyMap/` (or **Project: Set Up Git Merge** in the app) writes a marked block of `merge=w3proj` lines into
 `.gitattributes` and the driver line `w3proj merge-file %O %A %B %P` into the repository's local config. Object files
 then merge per field, placed units, doodads and regions per creation number, triggers, variables, strings, cameras,
-sounds and map info per entry; different changes on two branches merge without a conflict. A number both branches
+sounds and map info per entry; a GUI trigger per field and its events, conditions and actions per ECA (nested ones in
+their if/then/else or loop block), so two branches inserting or changing different actions of one trigger merge; both
+changing one action differently is a conflict on that action alone ("trigger Foo, action 3"). Different changes on two
+branches merge without a conflict. A number both branches
 added (a unit's creation number, a TRIGSTR id) is renumbered on the merged side and the merge stops so
 `w3proj merge-conflicts MyMap/ --references --stage` can rewrite the references to it (`gg_unit_hfoo_0042`, `TRIGSTR_042`).
 A real conflict (both changed the same entry, one deleted what the other changed, both added the same object id)

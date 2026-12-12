@@ -8,7 +8,8 @@
 //!   objects without a number of their own (0 and 4294967295, the special doodads, numbers a file holds twice) are
 //!   merged as one group. `terrain.json` per field, its subterrains by name.
 //! - **Strings** (`map/war3map.wts`): per string number, each string's piece of the file kept as it is.
-//! - **Triggers** (`map/triggers/`): each trigger is a file of its own; within one, per field (its `ecas` as a whole);
+//! - **Triggers** (`map/triggers/`): each trigger is a file of its own; within one, per field, its events, conditions
+//!   and actions as ordered lists, per ECA, nested ones in their blocks (`ecas`); a custom script's text is git's;
 //!   `variables.json` per variable (by name); `triggers.json`, `_category.json` and comments per field.
 //! - **The rest**: cameras (`war3map.w3c.json`) and sounds (`war3map.w3s.json`) per entry by name, map info
 //!   (`war3map.w3i.json`) per field, its players by number.
@@ -29,6 +30,7 @@
 //!
 //! Fields the driver doesn't know are merged as any other: nothing of an entry is dropped.
 
+mod ecas;
 mod engine;
 pub mod side;
 #[cfg(test)]
@@ -248,9 +250,18 @@ pub fn merge(path: &str, base: &[u8], ours: &[u8], theirs: &[u8], choices: &BTre
             let (o, t) = (o?, t?);
             renum.used = numbers_in(kind, [b.as_ref(), Some(&o), Some(&t)]);
             let rule = top_rule(kind);
-            let mut merged = field3(&mut ctx, rule, "", "", b.as_ref(), Some(&o), Some(&t), &mut renum).unwrap_or(o);
+            // A trigger's conflicts say which trigger ("trigger Foo: enabled", "trigger Foo, action 3").
+            let label = match kind {
+                FileKind::Gui => format!("trigger {}", o.get("name").and_then(Value::as_str).unwrap_or("?")),
+                _ => String::new(),
+            };
+            let valid_before = kind != FileKind::Gui || ecas_valid(&o) && ecas_valid(&t);
+            let mut merged = field3(&mut ctx, rule, "", &label, b.as_ref(), Some(&o), Some(&t), &mut renum).unwrap_or(o);
             if let FileKind::Placed(k) = kind {
                 sort_placed(k, &mut merged);
+            }
+            if valid_before && kind == FileKind::Gui && !ecas_valid(&merged) {
+                return whole_file("the two merged by entry wouldn't be a valid trigger");
             }
             match write_json(kind, &rel, &merged) {
                 Ok(bytes) => bytes,
@@ -408,6 +419,16 @@ fn map_info(k: &str) -> Field {
     if k == "players" { Field::List(&PLAYERS) } else { Field::Fields(fields) }
 }
 
+/// A GUI trigger: its fields one by one, its ECAs as lists (`ecas`).
+fn gui(k: &str) -> Field {
+    if k == "ecas" { Field::Ecas } else { Field::Whole }
+}
+
+/// Whether a GUI trigger's ECAs are as the project reads them (none: as well).
+fn ecas_valid(trigger: &Value) -> bool {
+    trigger.get("ecas").is_none_or(|e| serde_json::from_value::<Vec<crate::wtg::Eca>>(e.clone()).is_ok())
+}
+
 fn top_rule(kind: FileKind) -> Field {
     use crate::terrain_objects::Kind as P;
     match kind {
@@ -420,9 +441,10 @@ fn top_rule(kind: FileKind) -> Field {
         FileKind::Cameras => Field::Fields(cameras),
         FileKind::Sounds => Field::Fields(sounds),
         FileKind::MapInfo => Field::Fields(map_info),
-        // triggers.json: its root, counts and lists of ids field by field; a GUI trigger's ECAs as a whole.
+        // triggers.json: its root, counts and lists of ids field by field.
         FileKind::TriggerRoot => Field::Fields(fields),
-        FileKind::Category | FileKind::Comment | FileKind::Gui => Field::Fields(whole),
+        FileKind::Gui => Field::Fields(gui),
+        FileKind::Category | FileKind::Comment => Field::Fields(whole),
         FileKind::OrderList | FileKind::Strings | FileKind::Variables => Field::Whole,
     }
 }

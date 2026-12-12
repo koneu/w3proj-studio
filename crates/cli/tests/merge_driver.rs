@@ -7,7 +7,9 @@
 //! - one field changed differently on both sides: git stops, the file stays valid (ours kept, `w3proj objects --check`
 //!   reads it), build/merge-conflicts.json lists the entry, `w3proj merge-conflicts --settle … --theirs` takes theirs;
 //! - a unit both sides placed under one number, the merged branch's trigger calling its own: renumbered, and
-//!   `--references` points the trigger at the new number; `w3proj terrain check` finds no number twice.
+//!   `--references` points the trigger at the new number; `w3proj terrain check` finds no number twice;
+//! - one GUI trigger changed on both sides in different events, conditions and actions (one inside an if/then/else):
+//!   merged per ECA, checks and packs; both changing one action differently is one conflict, named, settled as theirs.
 //!
 //! Control: without the set-up the first merge conflicts as text (the placed units' file, two changes side by side).
 //!
@@ -253,6 +255,90 @@ fn a_real_conflict_leaves_the_file_valid_and_lists_the_entry() {
     ok(w3proj(&["merge-conflicts", "proj", "--settle", "map/objects/units/original/hfoo.json", "--theirs", "--stage"], &root), "settle");
     assert!(fs::read_to_string(&hfoo).unwrap().contains("\"value\": \"air\""));
     assert!(!proj.join("build/merge-conflicts.json").exists());
+    ok(git(&root, &["commit", "--no-edit"]), "commit the merge");
+}
+
+/// Puts a copy of the line holding `line_with` after it, `from` replaced by `to` in the copy.
+fn add_line_after(path: &Path, line_with: &str, from: &str, to: &str) {
+    let text = fs::read_to_string(path).unwrap();
+    let mut out = Vec::new();
+    let mut done = false;
+    for l in text.lines() {
+        out.push(l.to_string());
+        if !done && l.contains(line_with) {
+            let copy = l.replacen(from, to, 1);
+            assert_ne!(copy, l, "{from:?} in {l:?}");
+            // The line it follows may be the list's last one, without a comma.
+            let last = out.pop().unwrap();
+            out.push(if last.ends_with(',') { last } else { format!("{last},") });
+            out.push(if l.ends_with(',') { copy } else { copy.trim_end_matches(',').to_string() });
+            done = true;
+        }
+    }
+    assert!(done, "{} has no line with {line_with:?}", path.display());
+    fs::write(path, out.join("\n") + "\n").unwrap();
+}
+
+#[test]
+fn a_trigger_merges_per_action() {
+    if !have_git() {
+        return;
+    }
+    let (_dir, root, proj) = repo("ecas", true);
+    let (base_code, base_rows) = check(&proj);
+    let trigger = proj.join("map/triggers/Foo_Setup/Foo_Branch.gui.json");
+    // Theirs: the then-action's number, and a second event.
+    branch(&root, "theirs", "master");
+    edit(&trigger, "{\"type\":0,\"value\":\"2.5\"}", "{\"type\":0,\"value\":\"3.5\"}");
+    add_line_after(&trigger, "\"FooTimerEvent\"", "\"5\"", "\"9\"");
+    commit(&root, "theirs");
+    // Ours: the condition's first number, and another then-action after the first.
+    branch(&root, "ours", "master");
+    edit(&trigger, "{\"type\":0,\"value\":\"1\"}", "{\"type\":0,\"value\":\"7\"}");
+    add_line_after(&trigger, "\"DoFooThing\"", "\"2.5\"", "\"4.5\"");
+    commit(&root, "ours");
+    let merged = git(&root, &["merge", "--no-edit", "theirs"]);
+    assert!(merged.status.success(), "the merge conflicted: {}", said(&merged));
+    let doc = json(&trigger);
+    let ecas = doc["ecas"].as_array().unwrap();
+    let events: Vec<&str> = ecas.iter().filter(|e| e["kind"] == 0).map(|e| e["params"][0]["value"].as_str().unwrap()).collect();
+    assert_eq!(events, ["5", "9"]);
+    let inside: Vec<String> = ecas[2]["children"].as_array().unwrap().iter().map(|c| format!("{} {}", c["name"].as_str().unwrap(), c["params"].as_array().unwrap().last().unwrap()["value"].as_str().unwrap())).collect();
+    assert_eq!(inside, ["IsFooReady 2", "DoFooThing 3.5", "DoFooThing 4.5", "LogFoo fooList"]);
+    assert_eq!(ecas[2]["children"][0]["params"][0]["value"], "7");
+    assert!(!proj.join("build/merge-conflicts.json").exists());
+    assert_eq!(check(&proj), (base_code, base_rows), "w3proj check of the merge");
+    ok(w3proj(&["triggers", "proj", "--check"], &root), "Check Trigger Tree");
+    let out = root.join("merged.w3x");
+    ok(w3proj(&["pack", "proj", "-o", &out.to_string_lossy(), "--force-stale", "--keep-objects"], &root), "pack the merge");
+}
+
+#[test]
+fn one_action_both_sides_changed_is_one_conflict() {
+    if !have_git() {
+        return;
+    }
+    let (_dir, root, proj) = repo("eca-conflict", true);
+    let trigger = proj.join("map/triggers/Foo_Setup/Foo_Branch.gui.json");
+    branch(&root, "theirs", "master");
+    edit(&trigger, "{\"type\":0,\"value\":\"2.5\"}", "{\"type\":0,\"value\":\"3.5\"}");
+    commit(&root, "theirs");
+    branch(&root, "ours", "master");
+    edit(&trigger, "{\"type\":0,\"value\":\"2.5\"}", "{\"type\":0,\"value\":\"4.5\"}");
+    edit(&trigger, "\"FooTimerEvent\",\"enabled\":true,\"params\":[{\"type\":0,\"value\":\"5\"}]", "\"FooTimerEvent\",\"enabled\":true,\"params\":[{\"type\":0,\"value\":\"6\"}]");
+    commit(&root, "ours");
+    let merged = git(&root, &["merge", "--no-edit", "theirs"]);
+    assert!(!merged.status.success(), "a conflict stops the merge: {}", said(&merged));
+    let doc = json(&trigger);
+    assert_eq!((doc["ecas"][0]["params"][0]["value"].as_str(), doc["ecas"][1]["children"][1]["params"][1]["value"].as_str()), (Some("6"), Some("4.5")));
+    ok(w3proj(&["triggers", "proj", "--check"], &root), "Check Trigger Tree reads the conflicted trigger");
+    let file = "map/triggers/Foo_Setup/Foo_Branch.gui.json";
+    let side = json(&proj.join("build/merge-conflicts.json"));
+    let c = &side["files"][file]["conflicts"];
+    assert_eq!((c.as_array().unwrap().len(), c[0]["id"].as_str(), c[0]["label"].as_str()), (1, Some("ecas/b1/children/b1"), Some("trigger Foo Branch, action 1 > action 1")), "{side}");
+    ok(w3proj(&["merge-conflicts", "proj", "--settle", &format!("{file}#ecas/b1/children/b1"), "--theirs", "--stage"], &root), "settle");
+    let doc = json(&trigger);
+    assert_eq!((doc["ecas"][0]["params"][0]["value"].as_str(), doc["ecas"][1]["children"][1]["params"][1]["value"].as_str()), (Some("6"), Some("3.5")));
     ok(git(&root, &["commit", "--no-edit"]), "commit the merge");
 }
 

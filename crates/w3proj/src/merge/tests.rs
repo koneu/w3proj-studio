@@ -314,11 +314,191 @@ fn a_gui_trigger_per_field() {
     let m = run(path, &base, &t("Made Up 2", true, "MapInitializationEvent"), &t("Made Up", false, "TimerEvent"));
     assert!(m.conflicts.is_empty());
     assert_eq!(text(&m), t("Made Up 2", false, "TimerEvent"));
-    // The ECAs are one entry.
+    // Both changed its one event into another: a conflict on that event.
     let m = run(path, &base, &t("Made Up", true, "A"), &t("Made Up", true, "B"));
-    assert_eq!(ids(&m), ["ecas"]);
+    assert_eq!(ids(&m), ["ecas/b0"]);
+    assert_eq!(m.conflicts[0].label, "trigger Made Up, event 1");
+    assert_eq!(text(&m), t("Made Up", true, "A"));
+    assert_eq!(text(&run_with(path, &base, &t("Made Up", true, "A"), &t("Made Up", true, "B"), &[("ecas/b0", Choice::Theirs)]).unwrap()), t("Made Up", true, "B"));
+    // A header field both changed names the trigger.
+    assert_eq!(run(path, &base, &t("Made Up A", true, "MapInitializationEvent"), &t("Made Up B", true, "MapInitializationEvent")).conflicts[0].label, "trigger Made Up A: name");
     // Both added the trigger file: the whole file.
     assert_eq!(ids(&run(path, "", &t("x", true, "A"), &t("y", true, "A"))), [WHOLE]);
+}
+
+// ---- a GUI trigger's ECAs ----
+
+const GUI: &str = "map/triggers/Setup/Made_Up.gui.json";
+
+/// A GUI trigger's file as the project writes it.
+fn trig(ecas: &[Value]) -> String {
+    let v = serde_json::json!({"type": 8, "name": "Made Up", "description": "", "isComment": 0, "enabled": true, "initiallyOff": false, "runOnInit": false, "ecas": ecas});
+    let mut s = String::new();
+    crate::trigger_layout::layout(&v, "", true, &mut s);
+    s.push('\n');
+    s
+}
+
+fn eca(kind: u64, group: Option<u64>, name: &str, param: &str, children: &[Value]) -> Value {
+    let mut v = serde_json::json!({"kind": kind, "name": name, "enabled": true, "params": [{"type": 0, "value": param}], "children": children});
+    if let Some(g) = group {
+        v.as_object_mut().unwrap().insert("group".into(), g.into());
+        // `group` comes after `kind`, as the project writes it.
+        let m = v.as_object().unwrap();
+        let order = ["kind", "group", "name", "enabled", "params", "children"];
+        v = Value::Object(order.iter().map(|k| (k.to_string(), m[*k].clone())).collect());
+    }
+    v
+}
+
+fn ev(name: &str) -> Value {
+    eca(0, None, name, "0", &[])
+}
+fn act(name: &str, p: &str) -> Value {
+    eca(2, None, name, p, &[])
+}
+
+/// The merged trigger reads back as the project reads a trigger, and passes the trigger checks.
+fn valid(m: &Merged) -> String {
+    let s = text(m).to_string();
+    let files: BTreeMap<String, Vec<u8>> = [("map/triggers/Setup/Made_Up.gui.json".to_string(), s.clone().into_bytes())].into();
+    let issues = crate::trigger_check::check(&files, None);
+    assert!(issues.iter().all(|i| i.code != "malformed" && i.code != "conflict"), "{issues:?}");
+    assert!(ecas_valid(&crate::json::strict_json(s.as_bytes()).unwrap()));
+    s
+}
+
+#[test]
+fn ecas_inserted_at_different_places_and_at_one() {
+    let base = trig(&[ev("E"), act("A", "1"), act("B", "1"), act("C", "1")]);
+    // Different places: both.
+    let m = run(GUI, &base, &trig(&[ev("E"), act("A", "1"), act("X", "1"), act("B", "1"), act("C", "1")]), &trig(&[ev("E"), ev("F"), act("A", "1"), act("B", "1"), act("C", "1"), act("Y", "1")]));
+    assert!(m.conflicts.is_empty(), "{:?}", m.conflicts);
+    assert_eq!(valid(&m), trig(&[ev("E"), ev("F"), act("A", "1"), act("X", "1"), act("B", "1"), act("C", "1"), act("Y", "1")]));
+    // One place: both, ours first, then theirs; the same either way the merge runs from.
+    let (o, t) = (trig(&[ev("E"), act("A", "1"), act("X", "1"), act("B", "1"), act("C", "1")]), trig(&[ev("E"), act("A", "1"), act("Y", "1"), act("B", "1"), act("C", "1")]));
+    let m = run(GUI, &base, &o, &t);
+    assert!(m.conflicts.is_empty());
+    assert_eq!(valid(&m), trig(&[ev("E"), act("A", "1"), act("X", "1"), act("Y", "1"), act("B", "1"), act("C", "1")]));
+    assert_eq!(text(&run(GUI, &base, &o, &t)), text(&m));
+    // The same ECA inserted alike at one place by both: once.
+    let m = run(GUI, &base, &o, &trig(&[ev("E"), act("A", "1"), act("X", "1"), act("B", "1"), act("C", "1"), act("Y", "1")]));
+    assert_eq!(valid(&m), trig(&[ev("E"), act("A", "1"), act("X", "1"), act("B", "1"), act("C", "1"), act("Y", "1")]));
+}
+
+#[test]
+fn ecas_changed_on_both_sides() {
+    let base = trig(&[ev("E"), act("A", "1"), act("B", "1"), act("C", "1")]);
+    // Different ECAs changed: both.
+    let m = run(GUI, &base, &trig(&[ev("E"), act("A", "2"), act("B", "1"), act("C", "1")]), &trig(&[ev("E"), act("A", "1"), act("B", "1"), act("C", "3")]));
+    assert!(m.conflicts.is_empty());
+    assert_eq!(valid(&m), trig(&[ev("E"), act("A", "2"), act("B", "1"), act("C", "3")]));
+    // One ECA changed differently: a conflict on it only, the rest merged; ours kept, theirs by choice.
+    let (o, t) = (trig(&[ev("E"), act("A", "1"), act("B", "2"), act("C", "1")]), trig(&[ev("E"), act("A", "1"), act("B", "3"), act("C", "1"), act("D", "1")]));
+    let m = run(GUI, &base, &o, &t);
+    assert_eq!(ids(&m), ["ecas/b2"]);
+    assert_eq!(m.conflicts[0].label, "trigger Made Up, action 2");
+    assert_eq!((m.conflicts[0].ours.as_str(), m.conflicts[0].theirs.as_str()), ("B(2)", "B(3)"));
+    assert_eq!(valid(&m), trig(&[ev("E"), act("A", "1"), act("B", "2"), act("C", "1"), act("D", "1")]));
+    let m = run_with(GUI, &base, &o, &t, &[("ecas/b2", Choice::Theirs)]).unwrap();
+    assert_eq!(valid(&m), trig(&[ev("E"), act("A", "1"), act("B", "3"), act("C", "1"), act("D", "1")]));
+    // One side changed it into another function, the other its parameter: a conflict on it.
+    let m = run(GUI, &base, &trig(&[ev("E"), act("A", "1"), act("Q", "1"), act("C", "1")]), &t);
+    assert_eq!(ids(&m), ["ecas/b2"]);
+    // Alike on both: no conflict.
+    let m = run(GUI, &base, &trig(&[ev("E"), act("A", "5"), act("B", "2"), act("C", "1")]), &o);
+    assert!(m.conflicts.is_empty());
+    assert_eq!(valid(&m), trig(&[ev("E"), act("A", "5"), act("B", "2"), act("C", "1")]));
+}
+
+#[test]
+fn ecas_deleted_and_changed() {
+    let base = trig(&[ev("E"), act("A", "1"), act("B", "1"), act("C", "1")]);
+    let (o, t) = (trig(&[ev("E"), act("A", "1"), act("C", "1")]), trig(&[ev("E"), act("A", "1"), act("B", "5"), act("C", "1")]));
+    let m = run(GUI, &base, &o, &t);
+    assert_eq!(ids(&m), ["ecas/b2"]);
+    assert!(m.conflicts[0].reason.contains("deleted"), "{:?}", m.conflicts[0]);
+    assert_eq!(m.conflicts[0].label, "trigger Made Up, action 2");
+    assert_eq!(valid(&m), o);
+    assert_eq!(valid(&run_with(GUI, &base, &o, &t, &[("ecas/b2", Choice::Theirs)]).unwrap()), t);
+    // Deleted on one side, left alone on the other: deleted, with the other side's change elsewhere.
+    let m = run(GUI, &base, &o, &trig(&[ev("E"), act("A", "7"), act("B", "1"), act("C", "1")]));
+    assert!(m.conflicts.is_empty());
+    assert_eq!(valid(&m), trig(&[ev("E"), act("A", "7"), act("C", "1")]));
+    // Alike ECAs: the one deleted is the one deleted, so the other side's change to it is a conflict.
+    let base = trig(&[ev("E"), act("A", "1"), act("A", "2")]);
+    let m = run(GUI, &base, &trig(&[ev("E"), act("A", "2")]), &trig(&[ev("E"), act("A", "9"), act("A", "2")]));
+    assert_eq!(ids(&m), ["ecas/b1"]);
+}
+
+#[test]
+fn ecas_moved() {
+    let base = trig(&[ev("E"), act("A", "1"), act("B", "1"), act("C", "1")]);
+    // Ours moved C first, theirs changed A and C: moved, both changes in.
+    let m = run(GUI, &base, &trig(&[ev("E"), act("C", "1"), act("A", "1"), act("B", "1")]), &trig(&[ev("E"), act("A", "2"), act("B", "1"), act("C", "2")]));
+    assert!(m.conflicts.is_empty(), "{:?}", m.conflicts);
+    assert_eq!(valid(&m), trig(&[ev("E"), act("C", "2"), act("A", "2"), act("B", "1")]));
+    // Both moved differently: a conflict on the order, ours kept.
+    let o = trig(&[ev("E"), act("C", "1"), act("A", "1"), act("B", "1")]);
+    let m = run(GUI, &base, &o, &trig(&[ev("E"), act("B", "1"), act("A", "1"), act("C", "1")]));
+    assert_eq!(ids(&m), ["ecas/order"]);
+    assert_eq!(m.conflicts[0].label, "trigger Made Up, the order of the ECAs");
+    assert_eq!(valid(&m), o);
+}
+
+#[test]
+fn ecas_nested_blocks_merge_inside() {
+    let block = |cond: &str, then: &[Value], els: &[Value]| {
+        let mut c = vec![eca(1, Some(0), "IsReady", cond, &[])];
+        c.extend(then.iter().cloned());
+        c.extend(els.iter().cloned());
+        let mut v = eca(2, None, "IfThenElseMultiple", "", &c);
+        v["params"] = Value::Array(Vec::new());
+        v
+    };
+    let th = |n: &str, p: &str| eca(2, Some(1), n, p, &[]);
+    let el = |n: &str, p: &str| eca(2, Some(2), n, p, &[]);
+    let base = trig(&[ev("E"), block("1", &[th("T", "1")], &[el("F", "1")])]);
+    // Ours: the condition and a then-action added; theirs: an else-action added and the trigger's event changed.
+    let m = run(GUI, &base, &trig(&[ev("E"), block("2", &[th("T", "1"), th("T2", "1")], &[el("F", "1")])]), &trig(&[ev("E2"), block("1", &[th("T", "1")], &[el("F", "1"), el("F2", "1")])]));
+    assert!(m.conflicts.is_empty(), "{:?}", m.conflicts);
+    assert_eq!(valid(&m), trig(&[ev("E2"), block("2", &[th("T", "1"), th("T2", "1")], &[el("F", "1"), el("F2", "1")])]));
+    // Both changed one action inside: a conflict on that one only.
+    let m = run(GUI, &base, &trig(&[ev("E"), block("1", &[th("T", "2")], &[el("F", "1")])]), &trig(&[ev("E"), block("1", &[th("T", "3")], &[el("F", "9")])]));
+    assert_eq!(ids(&m), ["ecas/b1/children/b1"]);
+    assert_eq!(m.conflicts[0].label, "trigger Made Up, action 1 > action 1");
+    assert_eq!(valid(&m), trig(&[ev("E"), block("1", &[th("T", "2")], &[el("F", "9")])]));
+    // One side changed the block into a loop: what is inside goes with it (a conflict when the other changed inside).
+    let mut lp = block("1", &[], &[]);
+    lp["name"] = "ForLoopAMultiple".into();
+    lp["children"] = Value::Array(vec![eca(2, Some(0), "T", "1", &[])]);
+    let m = run(GUI, &base, &trig(&[ev("E"), lp.clone()]), &trig(&[ev("E"), block("1", &[th("T", "3")], &[el("F", "1")])]));
+    assert_eq!(ids(&m), ["ecas/b1"]);
+    assert_eq!(valid(&m), trig(&[ev("E"), lp]));
+}
+
+#[test]
+fn ecas_keep_fields_the_driver_does_not_know() {
+    let mut odd = act("B", "1");
+    odd["future"] = serde_json::json!({"x": 1});
+    let base = trig(&[ev("E"), act("A", "1"), odd.clone()]);
+    let mut changed = odd.clone();
+    changed["params"][0]["value"] = "4".into();
+    let m = run(GUI, &base, &trig(&[ev("E"), act("A", "2"), odd.clone()]), &trig(&[ev("E"), act("A", "1"), changed.clone(), act("C", "1")]));
+    assert!(m.conflicts.is_empty());
+    assert_eq!(text(&m), trig(&[ev("E"), act("A", "2"), changed, act("C", "1")]));
+}
+
+/// Lists too long to match in time are one conflict, ours kept, and the merge doesn't take long.
+#[test]
+fn ecas_too_many_to_match_are_one_conflict() {
+    let list = |p: &str| (0..2100).map(|i| act(&format!("A{i}"), p)).collect::<Vec<_>>();
+    let (b, o, t) = (trig(&list("1")), trig(&list("2")), trig(&list("3")));
+    let start = std::time::Instant::now();
+    let m = run(GUI, &b, &o, &t);
+    assert_eq!(ids(&m), ["ecas"]);
+    assert_eq!(text(&m), o);
+    assert!(start.elapsed() < std::time::Duration::from_secs(20));
 }
 
 #[test]
