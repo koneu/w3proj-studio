@@ -169,6 +169,8 @@ pub fn run() {
             scoped::replay_read,
             scoped::replay_folder_list,
             scoped::replay_folder_read,
+            scoped::replay_map_hashes,
+            scoped::replay_convert,
             scoped::recordings_list,
             scoped::recording_read,
             scoped::project_script,

@@ -27,6 +27,22 @@ pub(crate) async fn replay_folder_read(path: String) -> CmdResult<Value> {
     crate::blocking(move || Ok(w3proj::replay::folder_read(Path::new(&path)))).await
 }
 
+/// The MD5 and SHA-1 of the project's packed map files, which a replay may name its map by
+/// (w3proj::replay::map_hashes: each `{path, md5, sha1}`, `{path, missing}` or `{path, error}`).
+pub(crate) async fn replay_map_hashes(paths: Vec<String>) -> CmdResult<Value> {
+    crate::blocking(move || Ok(w3proj::replay::map_hashes(&paths))).await
+}
+
+/// "Replay: Convert…": `input` written to `output` with the map path `map_path` (w3proj::replay::convert_file: the
+/// input never written, an output that is there refused unless `force`).
+pub(crate) async fn replay_convert(input: String, output: String, map_path: String, force: bool) -> CmdResult<Value> {
+    crate::blocking(move || {
+        let c = w3proj::replay::convert_file(Path::new(&input), Path::new(&output), &map_path, force)?;
+        serde_json::to_value(c).map_err(err)
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

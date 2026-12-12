@@ -21,6 +21,14 @@ export function joinPath(root: string, ...parts: string[]): string {
   return base.endsWith(sep) ? base + rest.join(sep) : `${base}${sep}${rest.join(sep)}`;
 }
 
+/** Where Test Map packs the test copy with the recorder: build/test/ under the project, under the release output's
+ *  file name (a replay of the test game then names the map as a release's would), never the release output itself.
+ *  Here, not in map-project, because the replay folder report (terrain viewer) hashes it too. */
+export function testCopyPath(root: string, defaultOutput: string): string {
+  const name = defaultOutput.split(/[\\/]/).pop() || "map.w3x";
+  return joinPath(root, "build", "test", name);
+}
+
 /** The key a project file is known by (the file list, own writes, open tabs): its project path with `/`, lower
  *  case only where the file system doesn't tell case apart. That follows the project's root: a Windows root
  *  (`C:\…`, `\\server\…`) is case-insensitive, a POSIX one is not, so on Linux `map/A.txt` and `map/a.txt` are

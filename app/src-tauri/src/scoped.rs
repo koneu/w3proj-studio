@@ -9,7 +9,7 @@
 //!   project_open does), triggers_*, objects_check, objects_export/import, w3o_export/import, formats_list,
 //!   format_customize, reveal_in_explorer, fs_stat_hashed, git_status/show/size, tool_run (cwd), world_editor_open and
 //!   game_test_map (map, root), project_watch, extensions_scan, workspace_trust, workspace_trust_set, replay_read, replay_folder_list, replay_folder_read,
-//!   project_script (root), recordings_list (folder), recording_read. The commands that
+//!   replay_map_hashes (each path), replay_convert (input; output by `check_write`), project_script (root), recordings_list (folder), recording_read. The commands that
 //!   write, delete or replace a file (fs_write_*, fs_copy's target, fs_delete, fs_rename, codec_write, objects_export,
 //!   w3o_export) never touch the user's settings.json or the trust answers (`Scope::check_write`): settings.json is
 //!   written by `settings_write`, which asks before a program or game folder the user didn't pick takes effect, and a
@@ -631,6 +631,21 @@ pub async fn replay_folder_list(scope: State<'_, Scope>, folder: String) -> CmdR
 pub async fn replay_folder_read(scope: State<'_, Scope>, path: String) -> CmdResult<Value> {
     let path = scope.check(&path)?;
     super::replay_folder_read(path).await
+}
+
+/// The project's packed map files hashed, to tell which replays of a folder were played on it (commands/replay.rs).
+#[tauri::command]
+pub async fn replay_map_hashes(scope: State<'_, Scope>, paths: Vec<String>) -> CmdResult<Value> {
+    let paths = paths.iter().map(|p| scope.check(p)).collect::<CmdResult<Vec<_>>>()?;
+    super::replay_map_hashes(paths).await
+}
+
+/// "Replay: Convert…": the replay picked and the file picked to write (commands/replay.rs).
+#[tauri::command]
+pub async fn replay_convert(scope: State<'_, Scope>, input: String, output: String, map_path: String, force: bool) -> CmdResult<Value> {
+    let input = scope.check(&input)?;
+    let output = scope.check_write(&output)?;
+    super::replay_convert(input, output, map_path, force).await
 }
 
 /// Test Map's recordings (commands/recording.rs): in the game's user folder, which `game_maps_folder` lets in, or a

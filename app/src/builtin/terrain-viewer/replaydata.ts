@@ -6,6 +6,8 @@ export interface ReplayOrder { timeMs: number; player: number; kind: string; ord
 export interface ReplayPlayer { id: number; name: string; slot: number; team: number; color: number; race: string; computer: boolean; observer: boolean; clan?: string; actions: number; orders: number; leftMs?: number }
 export interface ReplayData {
   version: number; build: number; multiplayer: boolean; lengthMs: number; gameName: string; mapPath: string; creator: string;
+  /** The SHA-1 of the map file (lower-case hex) when the replay's settings hold it (the current game's do). */
+  mapSha1?: string;
   players: ReplayPlayer[]; orders: ReplayOrder[];
   chat: { timeMs: number; player: number; to: string; text: string }[];
   coverage: { dataBytes: number; parsedBytes: number; unparsedBytes: number; cutBlocks: number; wholeBlocks: number; unknownActions: Record<string, number>; trustedMs: number; stopped?: string };
@@ -24,4 +26,33 @@ export function clock(ms: number): string {
 export function mapKey(path: string | undefined | null): string {
   const name = (path ?? "").split(/[\\/]/).pop() ?? "";
   return name.replace(/\.w3[xm]$/i, "").toLowerCase();
+}
+
+/** The replay file extensions: the game's (.w3g) and the NetEase platform's (.nwg, the same layout). */
+export const REPLAY_EXTENSIONS = ["w3g", "nwg"];
+
+/** The MD5 a map path names its file by (`Maps/dz/rpg/<32 hex digits>.w3x`, as a NetEase replay's does), lower case;
+ *  "" for any other name. As w3proj::replay::map_name_md5. */
+export function mapNameMd5(path: string | undefined | null): string {
+  const key = mapKey(path);
+  return /^[0-9a-f]{32}$/.test(key) ? key : "";
+}
+
+/** What a replay is matched to the open map by: the project's map name (mapKey) and the hashes of its packed map files
+ *  that are there (the release output, the test copy). */
+export interface MapIdentity { name: string; md5: string[]; sha1: string[] }
+
+/** How a replay was recognised as of the map: its map file name ("name"; also a replay or a map of no name at all), the
+ *  map file's MD5 as its name ("md5", a NetEase replay), the map file's SHA-1 in its settings ("sha1"); null: not. */
+export type MapMatch = "name" | "md5" | "sha1" | null;
+
+export function mapMatch(r: Pick<ReplayData, "mapPath" | "mapSha1">, map: MapIdentity | string): MapMatch {
+  const id = typeof map === "string" ? { name: map, md5: [], sha1: [] } : map;
+  const theirs = mapKey(r.mapPath), ours = mapKey(id.name);
+  if (!theirs || !ours || theirs === ours) return "name";
+  const md5 = mapNameMd5(r.mapPath);
+  if (md5 && id.md5.some((h) => h.toLowerCase() === md5)) return "md5";
+  const sha1 = r.mapSha1?.toLowerCase();
+  if (sha1 && id.sha1.some((h) => h.toLowerCase() === sha1)) return "sha1";
+  return null;
 }
