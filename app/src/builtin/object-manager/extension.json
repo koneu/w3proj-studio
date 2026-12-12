@@ -20,6 +20,8 @@
       { "id": "w3.usages.confirmDelete", "when": "map", "title": "Ask Before Deleting Used Things", "category": "Usages", "hidden": true },
       { "id": "w3.usages.placed", "when": "map", "title": "Usages: Which Objects Are Placed or Used by Triggers", "category": "Usages", "hidden": true },
       { "id": "w3.usages.shown", "when": "map", "title": "Usages: What the View Shows", "category": "Usages", "hidden": true },
+      { "id": "w3.usages.strings", "when": "map", "title": "Usages: Where Each String of war3map.wts Is Used", "category": "Usages", "hidden": true },
+      { "id": "w3.usages.openPlace", "when": "map", "title": "Usages: Open the Place of a Usage", "category": "Usages", "hidden": true },
       { "id": "w3.objectManager.refresh", "when": "map", "title": "Object Manager: Refresh", "category": "Module" },
       { "id": "w3.objectManager.summary", "when": "map", "title": "Object Manager: Map Summary", "category": "Module", "hidden": true },
       { "id": "w3.objectManager.reveal", "when": "map", "title": "Object Manager: Show a Placed Object", "category": "Module", "hidden": true }

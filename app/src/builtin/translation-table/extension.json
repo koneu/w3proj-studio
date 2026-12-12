@@ -1,0 +1,17 @@
+{
+  "id": "w3.translationTable",
+  "name": "Translation Table",
+  "version": "0.1.0",
+  "description": "The map's string tables side by side: war3map.wts and every language's table (_Locales\\<locale>.w3mod\\war3map.wts), a row per string, where each is used, and marks for missing translations, ones the same as the main text, ones whose colour codes or references differ, and unused strings. Edit in place with undo, add a language, export and import a language as CSV.",
+  "extensionDependencies": ["w3.objectManager"],
+  "contributes": {
+    "editors": [{ "id": "w3.translationTable", "when": "map", "title": "Translation Table", "patterns": ["w3:translations"] }],
+    "commands": [
+      { "id": "w3.translations.open", "when": "map", "title": "Show Translation Table", "category": "Strings" },
+      { "id": "w3.translations.addLanguage", "when": "map", "title": "Add Language…", "category": "Strings" },
+      { "id": "w3.translations.exportCsv", "when": "map", "title": "Export Language as CSV…", "category": "Strings" },
+      { "id": "w3.translations.importCsv", "when": "map", "title": "Import Language from CSV…", "category": "Strings" },
+      { "id": "w3.translations.applyImport", "when": "map", "title": "Apply the Waiting CSV Import", "category": "Strings", "hidden": true }
+    ]
+  }
+}

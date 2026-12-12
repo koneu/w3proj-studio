@@ -473,6 +473,77 @@ export const refKindsFor = (subject: RenameSubject): RefKind[] => REF_KINDS.filt
 
 const byCategory = (a: Usage, b: Usage) => CATEGORIES.indexOf(a.category) - CATEGORIES.indexOf(b.category);
 
+// ---- Strings of the string table ------------------------------------------------------------------------------------
+
+/** The TRIGSTR_n numbers of a text, each with how often. */
+function trigstrCounts(text: string): Map<number, number> {
+  const out = new Map<number, number>();
+  for (const m of text.matchAll(/TRIGSTR_(\d+)/g)) out.set(Number(m[1]), (out.get(Number(m[1])) ?? 0) + 1);
+  return out;
+}
+
+/** Where the map refers to the strings of its string table (war3map.wts), by number (TRIGSTR_n, zero-padded or not):
+ *  the GUI triggers (any parameter, a variable's initial value, a trigger's comment), the custom script text, the script
+ *  files, the object fields, the map info's fields (its name, the players', the forces', the loading and prologue
+ *  screens'). Each number's usages in the view's order. The Translation Table shows the first and a count. */
+export function stringUsages(s: Pick<UsageSources, "triggers" | "custom" | "scripts" | "kinds" | "mapInfo" | "nameOf">): Map<number, Usage[]> {
+  const out = new Map<number, Usage[]>();
+  const add = (counts: Map<number, number>, usage: (n: number, count: number) => Usage) => {
+    for (const [n, c] of counts) {
+      const list = out.get(n);
+      if (list) list.push(usage(n, c)); else out.set(n, [usage(n, c)]);
+    }
+  };
+  const uses = (c: number) => (c === 1 ? "1 use" : `${c} uses`);
+  const file = s.triggers;
+  if (file) {
+    for (const it of file.items) {
+      if (!("ecas" in it)) continue;
+      const counts = new Map<number, number>();
+      const take = (text: unknown) => { if (typeof text === "string" && text) for (const [n, c] of trigstrCounts(text)) counts.set(n, (counts.get(n) ?? 0) + c); };
+      const visit = (p: Param) => { take(p.value); p.call?.params.forEach(visit); if (p.index) visit(p.index); };
+      const walk = (e: Eca) => { e.params.forEach(visit); e.children.forEach(walk); };
+      it.ecas.forEach(walk);
+      take(it.description);
+      add(counts, (_, c) => ({ category: "Triggers", label: `Trigger ${it.name}`, detail: `${uses(c)} in its events, conditions, actions or comment`, count: c, place: { kind: "trigger", name: it.name } }));
+    }
+    for (const v of file.variables) {
+      add(trigstrCounts(v.initialValue ?? ""), (_, c) => ({ category: "Triggers", label: `Variable ${v.name}`, detail: "its initial value", count: c, place: { kind: "trigger", name: "" } }));
+    }
+  }
+  if (s.custom) {
+    const named = file ? textTriggers(file) : [];
+    const lines = (text: string | null | undefined, label: string, name: string) => {
+      (text ?? "").split(/\r\n|\r|\n/).forEach((l, i) => add(trigstrCounts(l), (_, c) => ({ category: "Triggers", label, detail: `line ${i + 1}: ${l.trim().slice(0, 160)}`, count: c, place: { kind: "trigger", name } })));
+    };
+    s.custom.texts.forEach((t, i) => { if (named[i]) lines(t, `Trigger ${named[i].name}`, named[i].name); });
+    lines(s.custom.header, "Custom script header", "");
+  }
+  for (const f of s.scripts) {
+    f.text.split(/\r\n|\r|\n/).forEach((l, i) => add(trigstrCounts(l), (_, c) => ({ category: "Scripts", label: `${f.path}:${i + 1}`, detail: l.trim().slice(0, 160), count: c, place: { kind: "script", path: f.path, line: i + 1 } })));
+  }
+  for (const { ext, label, objects } of s.kinds) {
+    for (const o of objects) {
+      const self = o.id ?? o.base;
+      for (const m of modsOf(o)) {
+        if (typeof m.value !== "string") continue;
+        add(trigstrCounts(m.value), (_, c) => ({ category: "Object fields", label: `${label}: ${s.nameOf(self)} (${self})`, detail: m.field ? `field ${m.field}` : undefined, count: c, place: { kind: "object", ext, id: self, field: m.field || undefined } }));
+      }
+    }
+  }
+  if (s.mapInfo && typeof s.mapInfo === "object") {
+    // Every string of the map info's JSON, by where it is ("players[0].name").
+    const walk = (v: unknown, at: string) => {
+      if (typeof v === "string") { add(trigstrCounts(v), (_, c) => ({ category: "Map info", label: `Map info: ${at}`, detail: "Map Properties", count: c, place: { kind: "info" } })); return; }
+      if (Array.isArray(v)) { v.forEach((x, i) => walk(x, `${at}[${i}]`)); return; }
+      if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) walk(x, at ? `${at}.${k}` : k);
+    };
+    walk(s.mapInfo, "");
+  }
+  for (const list of out.values()) list.sort(byCategory);
+  return out;
+}
+
 /** All usages of a subject in the sources, listed by category in the view's order. */
 export function findUsages(subject: Subject, s: UsageSources): Usage[] {
   if (subject.kind === "import") {
