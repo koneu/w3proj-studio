@@ -1233,6 +1233,16 @@ fn extra_format_dirs() -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
+/// What `w3proj unpack` says of the map file it recorded for replays (w3proj.toml `[[replay.maps]]`).
+fn replay_source_line(report: &w3proj::UnpackReport) {
+    if let Some(s) = &report.source {
+        println!("recorded {} (SHA-1 {}) in w3proj.toml: its replays count as of this project", s.file.as_deref().unwrap_or("the map"), s.sha1.as_deref().unwrap_or("?"));
+    }
+    if let Some(e) = &report.source_error {
+        println!("warning: the map file was not recorded for replays: {e}");
+    }
+}
+
 fn run(cli: Cli) -> Result<ExitCode> {
     let extra = extra_format_dirs();
     match cli.cmd {
@@ -1252,6 +1262,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 refuse_deletes: !allow_deletes,
                 replaces: None,
                 overwrite_mdl_headers: false,
+                record_source: true,
             };
             let codecs = with_trigger_data(Registry::for_project(&project, &extra)?, &game, &trigger_data);
             let report = match w3proj::unpack(&map, &project, &codecs, &opts) {
@@ -1313,6 +1324,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             for s in &report.kept_mdl {
                 println!("  kept the project's {s}: only its export header changed");
             }
+            replay_source_line(&report);
         }
         Cmd::Pack { project, output, keep_unused_strings, attributes, list_locale_tables, force_stale, allow_terrain_only_derived, allow_seam_issues, allow_stale_script, keep_script, keep_objects, game, trigger_data } => {
             needs_map(&project, "pack")?;

@@ -888,6 +888,9 @@ impl Server {
                 let paths: Vec<String> = serde_json::from_value(args.get("paths").cloned().unwrap_or_default()).map_err(|e| format!("paths: {e}"))?;
                 to_json(w3proj::replay::map_hashes(&paths))
             }
+            // The map identities the project records, and its map's fingerprint (w3proj::project::map_sources).
+            "replay_map_sources" => to_json(w3proj::project::map_sources::list(Path::new(root()?)).map_err(|e| e.to_string())?),
+            "replay_map_digest" => to_json(w3proj::project::map_sources::map_digest(Path::new(root()?)).map_err(|e| e.to_string())?),
             "fs_list_tree" => to_json(backend::list_tree(Path::new(path()?))?),
             "fs_write_text" => {
                 let text = arg(args, "text")?;

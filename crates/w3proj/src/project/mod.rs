@@ -52,6 +52,7 @@ fn is_folder(path: &Path) -> Result<bool> {
 
 mod extract;
 mod manifest;
+pub mod map_sources;
 mod pack;
 mod skin;
 mod sync;

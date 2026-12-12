@@ -176,6 +176,67 @@ fn nwg_and_w3g_replays_count_by_name_by_the_packed_maps_hash_or_on_request() {
     assert_eq!((r["replays"].as_u64(), r["byHash"].as_u64()), (Some(1), Some(0)), "{r}");
 }
 
+/// `w3proj unpack` records the map file in w3proj.toml ([[replay.maps]]), and the folder report counts that file's
+/// replays by its SHA-1 and MD5 with no packed map in build/; once the project's map changes it says so in one line.
+/// `w3proj check` takes the manifest with the entry.
+#[test]
+fn replays_of_the_map_file_a_project_was_unpacked_from_count_by_its_hash() {
+    let root = TestDir(Path::new(env!("CARGO_TARGET_TMPDIR")).join("w3proj-replayfolder-source"));
+    let _ = std::fs::remove_dir_all(&root.0);
+    let src = root.0.join("src");
+    copy_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/mini-map"), &src);
+    let map = root.0.join("Made Up Original.w3x");
+    w3proj::pack(&src, Some(&map), &w3proj::Registry::default()).unwrap();
+    let bytes = std::fs::read(&map).unwrap();
+    let (md5, sha1) = (digest::hex(&digest::md5(&bytes)), digest::sha1(&bytes));
+    let proj = root.0.join("imported");
+    let out = w3proj_cmd().arg("unpack").arg(&map).arg(&proj).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(out.status.success(), "{said}\n{}", String::from_utf8_lossy(&out.stderr));
+    assert!(said.contains(&format!("recorded Made Up Original.w3x (SHA-1 {})", digest::hex(&sha1))), "{said}");
+    let manifest = std::fs::read_to_string(proj.join("w3proj.toml")).unwrap();
+    assert!(manifest.contains("[[replay.maps]]") && manifest.contains(&md5) && manifest.contains("from = \"import\""), "{manifest}");
+    assert!(!proj.join("build").join("imported.w3x").exists(), "no packed copy");
+
+    let folder = root.0.join("replays");
+    std::fs::create_dir_all(&folder).unwrap();
+    let builds: &[(u16, u8, &str, f32, f32)] = &[(30000, 1, "htow", 0.0, 2300.0)];
+    write(&folder, "a.nwg", &game(&format!("Maps/dz/rpg/{}.w3x", md5.to_uppercase()), builds));
+    write(&folder, "b.w3g", &hashed_game("maps\\Download\\Renamed.w3x", sha1, builds));
+    write(&folder, "c.w3g", &game("Maps/Elsewhere.w3x", builds));
+    let p = proj.to_string_lossy().into_owned();
+    let (ok, out, err) = run(&[&folder], &["--map", &p, "--json"]);
+    assert!(ok, "{out}\n{err}");
+    let r: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!((r["replays"].as_u64(), r["byHash"].as_u64(), r.get("changed")), (Some(2), Some(2), None), "{r}");
+    assert_eq!(r["recorded"][0]["file"].as_str(), Some("Made Up Original.w3x"));
+
+    // The project's map changed since the import: still counted, with one line saying so.
+    std::fs::write(proj.join("map").join("war3mapImported").join("added since.txt"), b"a change").unwrap();
+    let (ok, table, err) = run(&[&folder], &["--map", &p]);
+    assert!(ok, "{table}\n{err}");
+    let lines: Vec<&str> = table.lines().collect();
+    assert!(lines[0].starts_with("2 replays of imported read (2 by the map file's hash)"), "{table}");
+    assert!(lines[1].starts_with("warning: 2 replays went in through the map file this project was imported from (Made Up Original.w3x, recorded "), "{table}");
+
+    // Control: the entry removed, neither is counted.
+    let listed = w3proj::project::map_sources::list(&proj).unwrap();
+    assert!(w3proj::project::map_sources::remove(&proj, &listed.maps[0]).unwrap());
+    let (ok, out, _) = run(&[&folder], &["--map", &p, "--json"]);
+    let r: Value = serde_json::from_str(&out).unwrap();
+    assert!(ok);
+    assert_eq!(r["replays"].as_u64(), Some(0), "{r}");
+
+    // `w3proj check` reads a manifest with the entry as it does one without (control: the same project without it).
+    let check = || w3proj_cmd().arg("check").arg(&proj).arg("--json").output().unwrap();
+    let without = check();
+    w3proj::project::map_sources::record_import(&proj, &map).unwrap();
+    let with = check();
+    let said = |o: &std::process::Output| format!("{}\n{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    assert_eq!(with.status.code(), without.status.code(), "with:\n{}\nwithout:\n{}", said(&with), said(&without));
+    assert!(!said(&with).contains("replay.maps"), "{}", said(&with));
+}
+
 #[test]
 fn an_empty_folder_and_one_without_a_replay_of_the_map_answer_plainly() {
     let (p, name) = project("w3proj-replayfolder-plain");

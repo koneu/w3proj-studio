@@ -9,7 +9,8 @@
 //!   project_open does), triggers_*, objects_check, objects_export/import, w3o_export/import, formats_list,
 //!   format_customize, reveal_in_explorer, fs_stat_hashed, git_status/show/size, tool_run (cwd), world_editor_open and
 //!   game_test_map (map, root), project_watch, extensions_scan, workspace_trust, workspace_trust_set, replay_read, replay_folder_list, replay_folder_read,
-//!   replay_map_hashes (each path), replay_convert (input; output by `check_write`), project_script (root), recordings_list (folder), recording_read. The commands that
+//!   replay_map_hashes (each path), replay_map_sources/_digest (root), replay_map_source_add (root's manifest by `check_write`, file),
+//!   replay_map_source_remove (root's manifest by `check_write`), replay_convert (input; output by `check_write`), project_script (root), recordings_list (folder), recording_read. The commands that
 //!   write, delete or replace a file (fs_write_*, fs_copy's target, fs_delete, fs_rename, codec_write, objects_export,
 //!   w3o_export) never touch the user's settings.json or the trust answers (`Scope::check_write`): settings.json is
 //!   written by `settings_write`, which asks before a program or game folder the user didn't pick takes effect, and a
@@ -69,6 +70,7 @@ pub async fn project_unpack(
     refuse_deletes: Option<bool>,
     replaces: Option<String>,
     overwrite_mdl_headers: Option<bool>,
+    record_source: Option<bool>,
 ) -> CmdResult<Value> {
     scope.check(&map)?;
     if let Some(r) = &replaces {
@@ -79,7 +81,7 @@ pub async fn project_unpack(
     }
     scope.may_make_project(&dir)?;
     scope.allow_folder(Path::new(&dir));
-    super::project_unpack(app, map, dir, allow_incomplete, install, refuse_deletes, replaces, overwrite_mdl_headers).await
+    super::project_unpack(app, map, dir, allow_incomplete, install, refuse_deletes, replaces, overwrite_mdl_headers, record_source).await
 }
 
 /// Whether `install` names no folder at all ("none", one that isn't there): reading the game from it fails by itself.
@@ -638,6 +640,35 @@ pub async fn replay_folder_read(scope: State<'_, Scope>, path: String) -> CmdRes
 pub async fn replay_map_hashes(scope: State<'_, Scope>, paths: Vec<String>) -> CmdResult<Value> {
     let paths = paths.iter().map(|p| scope.check(p)).collect::<CmdResult<Vec<_>>>()?;
     super::replay_map_hashes(paths).await
+}
+
+/// The project's recorded map identities, its map digest, and adding or removing one (commands/replay.rs): the root
+/// held to the scope, and the map file added too; the writes go to the root's w3proj.toml only.
+#[tauri::command]
+pub async fn replay_map_sources(scope: State<'_, Scope>, root: String) -> CmdResult<Value> {
+    scope.check(&root)?;
+    super::replay_map_sources(root).await
+}
+
+#[tauri::command]
+pub async fn replay_map_digest(scope: State<'_, Scope>, root: String) -> CmdResult<Value> {
+    scope.check(&root)?;
+    super::replay_map_digest(root).await
+}
+
+#[tauri::command]
+pub async fn replay_map_source_add(scope: State<'_, Scope>, root: String, file: Option<String>, entry: Option<w3proj::project::map_sources::MapSource>) -> CmdResult<Value> {
+    scope.check_write(&Path::new(&root).join(w3proj::project::MANIFEST).to_string_lossy())?;
+    if let Some(f) = &file {
+        scope.check(f)?;
+    }
+    super::replay_map_source_add(root, file, entry).await
+}
+
+#[tauri::command]
+pub async fn replay_map_source_remove(scope: State<'_, Scope>, root: String, entry: w3proj::project::map_sources::MapSource) -> CmdResult<bool> {
+    scope.check_write(&Path::new(&root).join(w3proj::project::MANIFEST).to_string_lossy())?;
+    super::replay_map_source_remove(root, entry).await
 }
 
 /// "Replay: Convert…": the replay picked and the file picked to write (commands/replay.rs).
