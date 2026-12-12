@@ -26,10 +26,13 @@ export type Place =
   | { kind: "object"; ext: string; id: string; field?: string }
   | { kind: "point"; x: number; y: number; id?: string; editorId?: number }
   | { kind: "file"; path: string }
+  | { kind: "sound"; name: string }
+  /** A tile of the terrain (a special doodad's). */
+  | { kind: "tile"; x: number; y: number }
   | { kind: "info" };
 
 /** The kinds of place, in the order the view lists them. */
-export const CATEGORIES = ["Triggers", "Scripts", "Object fields", "Drop tables", "Placed objects", "Map info", "Files"] as const;
+export const CATEGORIES = ["Triggers", "Scripts", "Object fields", "Drop tables", "Placed objects", "Map info", "Sounds", "Files"] as const;
 export type Category = (typeof CATEGORIES)[number];
 
 export interface Usage {
@@ -250,8 +253,20 @@ export function placedUsages(units: readonly PlacedEntry[], doodads: readonly Pl
   return out;
 }
 
+/** A special doodad of war3map.doo (a cliff or ramp piece the terrain places): its type and tile. */
+export interface SpecialEntry { id?: unknown; x?: unknown; y?: unknown }
+
+/** The special doodads of the type, as one usage with each (by its tile) under it. */
+export function specialUsages(specials: readonly SpecialEntry[] | undefined, id: string, nameOf: (id: string) => string): Usage[] {
+  const these = listOf<SpecialEntry | null>(specials).filter((p): p is SpecialEntry => p?.id === id);
+  if (!these.length) return [];
+  const tile = (p: SpecialEntry): Place => ({ kind: "tile", x: Number(p.x) || 0, y: Number(p.y) || 0 });
+  const children = these.map<Usage>((p) => ({ category: "Placed objects", label: `${nameOf(id)} at tile (${Number(p.x) || 0}, ${Number(p.y) || 0})`, detail: "special doodad", count: 1, place: tile(p) }));
+  return [{ category: "Placed objects", label: `Special doodads: ${nameOf(id)} (${id})`, detail: `${these.length} placed`, count: these.length, place: children[0].place, children }];
+}
+
 /** A list of the file's (anything else: none), its entries as `T` (each still checked where it's used). */
-const listOf = <T = { id?: unknown } | null>(v: unknown): T[] => (Array.isArray(v) ? v : []);
+const listOf =<T = { id?: unknown } | null>(v: unknown): T[] => (Array.isArray(v) ? v : []);
 
 /** The map info's (war3map.w3i) own references: the tech and upgrade availability of players and the random groups'
  *  lines. The item tables are drop tables (dropUsages). */
@@ -268,6 +283,19 @@ export function mapInfoUsages(info: unknown, id: string): Usage[] {
   }
   return out;
 }
+
+/** The map's sounds (war3map.w3s, the Sound Editor's list) whose file is the import. */
+export function soundFileUsages(sounds: readonly { name?: unknown; file?: unknown }[] | undefined, path: string): Usage[] {
+  const out: Usage[] = [];
+  for (const s of listOf<{ name?: unknown; file?: unknown } | null>(sounds)) {
+    if (typeof s?.file !== "string" || typeof s.name !== "string" || !samePathRef(s.file, path)) continue;
+    out.push({ category: "Sounds", label: `Sound ${s.name.replace(/^gg_snd_/, "")}`, detail: "its sound file", count: 1, place: { kind: "sound", name: s.name } });
+  }
+  return out;
+}
+
+/** The sound list's own file: its references are the sounds (soundFileUsages) when those are known. */
+const SOUND_LIST = /^map\/war3map\.w3s(\.json)?$/i;
 
 /** An import's references found by the file search (builtin/import-manager/references.ts `findPathRefs`), as usages. */
 export function fileUsages(refs: { files: { path: string; count: number }[]; raw: string[]; built: { path: string; lines: number[] }[] }): Usage[] {
@@ -287,12 +315,17 @@ export interface UsageSources {
   kinds: ObjectKind[];
   units: PlacedEntry[];
   doodads: PlacedEntry[];
+  /** The special doodads (war3map.doo's `specials`); absent: none. */
+  specials?: SpecialEntry[];
   itemTables: unknown;
   /** The map info (war3map.w3i as its file holds it): availability and random groups; absent: not searched. */
   mapInfo?: unknown;
   nameOf: (id: string) => string;
   /** Imports: the file search's answer for the path (the caller runs it: it reads the project's files). */
   files?: { files: { path: string; count: number }[]; raw: string[]; built: { path: string; lines: number[] }[] };
+  /** The map's sounds (the Sound Editor's list, its unsaved changes included): an import is found as a sound's file.
+   *  Absent: the sound list's file is searched as a file. */
+  sounds?: { name: string; file: string }[];
   /** The map's script language: the triggers' custom script is in it (script files go by their extension). */
   language?: ScriptLanguage;
   /** For a rewrite: whether an object field is meant to hold ids (its metadata type); one that isn't (a tooltip naming
@@ -443,6 +476,12 @@ function rewritePlaced(subject: RenameSubject, to: string, s: UsageSources): Usa
   return [];
 }
 
+/** Special doodads: their type. */
+function rewriteSpecials(subject: RenameSubject, to: string, s: UsageSources): Usage[] {
+  if (subject.kind === "object") for (const p of listOf<SpecialEntry | null>(s.specials)) if (p && p.id === subject.id) p.id = to;
+  return [];
+}
+
 /** The map info's availability lists and random groups. */
 function rewriteMapInfo(subject: RenameSubject, to: string, s: UsageSources): Usage[] {
   if (subject.kind !== "object" || !s.mapInfo || typeof s.mapInfo !== "object") return [];
@@ -465,6 +504,7 @@ export const REF_KINDS: readonly RefKind[] = [
   { id: "objectFields", subjects: ["object"], find: (x, s) => (x.kind === "object" ? objectFieldUsages(s.kinds, x.id, s.nameOf) : []), rewrite: rewriteObjectFields },
   { id: "drops", subjects: ["object"], find: (x, s) => (x.kind === "object" ? dropUsages(s.units, s.doodads, s.itemTables, x.id, s.nameOf) : []), rewrite: rewriteDrops },
   { id: "placed", subjects: ["object"], find: (x, s) => (x.kind === "object" ? placedUsages(s.units, s.doodads, x.id, s.nameOf) : []), rewrite: rewritePlaced },
+  { id: "specials", subjects: ["object"], find: (x, s) => (x.kind === "object" ? specialUsages(s.specials, x.id, s.nameOf) : []), rewrite: rewriteSpecials },
   { id: "mapInfo", subjects: ["object"], find: (x, s) => (x.kind === "object" ? mapInfoUsages(s.mapInfo, x.id) : []), rewrite: rewriteMapInfo },
 ];
 
@@ -547,7 +587,10 @@ export function stringUsages(s: Pick<UsageSources, "triggers" | "custom" | "scri
 /** All usages of a subject in the sources, listed by category in the view's order. */
 export function findUsages(subject: Subject, s: UsageSources): Usage[] {
   if (subject.kind === "import") {
-    return [...fileUsages(s.files ?? { files: [], raw: [], built: [] }), ...objectPathUsages(s.kinds, subject.path, s.nameOf)].sort(byCategory);
+    const refs = s.files ?? { files: [], raw: [], built: [] };
+    // With the sounds known, the sound list's file is listed as its sounds, each opening in the Sound Editor.
+    const files = s.sounds ? { ...refs, files: refs.files.filter((f) => !SOUND_LIST.test(f.path)), raw: refs.raw.filter((p) => !SOUND_LIST.test(p)) } : refs;
+    return [...fileUsages(files), ...objectPathUsages(s.kinds, subject.path, s.nameOf), ...(s.sounds ? soundFileUsages(s.sounds, subject.path) : [])].sort(byCategory);
   }
   return refKindsFor(subject).flatMap((k) => k.find(subject, s)).sort(byCategory);
 }
@@ -556,6 +599,26 @@ export function findUsages(subject: Subject, s: UsageSources): Usage[] {
  *  text, and left, as usages. The subject's own definition (the object, the variable) is the caller's. */
 export function rewriteUsages(subject: RenameSubject, to: string, s: UsageSources): Usage[] {
   return refKindsFor(subject).flatMap((k) => k.rewrite(subject, to, s)).sort(byCategory);
+}
+
+/** A usage found in a campaign's chapter map kept as a project of its own under `base` ("maps/<dir>/"), as the campaign
+ *  project lists it: its label led by the chapter, and its place the chapter's file that holds it (a script's line
+ *  stays one); `triggers`: the chapter's trigger file (map/triggers/triggers.json or map/war3map.wtg). */
+export function inSubproject(u: Usage, base: string, chapter: string, triggers: string): Usage {
+  const file = (p: Place): Place => {
+    switch (p.kind) {
+      case "script": return p.path.toLowerCase().startsWith(base.toLowerCase()) ? p : { ...p, path: base + p.path };
+      case "file": return p.path.toLowerCase().startsWith(base.toLowerCase()) ? p : { kind: "file", path: base + p.path };
+      case "trigger": return { kind: "file", path: base + triggers };
+      case "object": return { kind: "file", path: `${base}map/war3map.${p.ext}.json` };
+      // A placed object's place: the placed units' file (a doodad's is told apart by its label).
+      case "point": return { kind: "file", path: `${base}map/war3mapUnits.doo.json` };
+      case "tile": return { kind: "file", path: `${base}map/war3map.doo.json` };
+      case "sound": return { kind: "file", path: `${base}map/war3map.w3s.json` };
+      case "info": return { kind: "file", path: `${base}map/war3map.w3i.json` };
+    }
+  };
+  return { ...u, label: `${chapter}: ${u.label}`, place: file(u.place), children: u.children?.map((c) => ({ ...c, place: file(c.place) })) };
 }
 
 /** The usages as a question's text: how many uses and the first `max` places. Null when there are none. */

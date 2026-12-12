@@ -3188,12 +3188,15 @@ async function findUsages(page, found) {
     await k.tool("add_trigger_variable", { name: "UsageVar", type: "integer" });
     await k.tool("add_trigger_variable", { name: "UsageFree", type: "integer" });
     await page.evaluate(`(async () => {
-      await w3.workspace.writeText("map/war3map.imp.json", ${lit(JSON.stringify({ format: "w3proj.imports/1", version: 1, files: [{ flags: 13, path: "war3mapImported\\usage_free.blp" }, { flags: 13, path: "war3mapImported\\usage_used.blp" }] }))});
+      await w3.workspace.writeText("map/war3map.imp.json", ${lit(JSON.stringify({ format: "w3proj.imports/1", version: 1, files: [{ flags: 13, path: "war3mapImported\\usage_free.blp" }, { flags: 13, path: "war3mapImported\\usage_used.blp" }, { flags: 13, path: "war3mapImported\\usage_horn.flac" }] }))});
       await w3.workspace.writeBytes("map/war3mapImported/usage_free.blp", new Uint8Array(11));
       await w3.workspace.writeBytes("map/war3mapImported/usage_used.blp", new Uint8Array(5));
+      await w3.workspace.writeBytes("map/war3mapImported/usage_horn.flac", new Uint8Array(7));
       await w3.workspace.refresh();
     })()`);
     await k.tool("set_object_fields", { kind: "units", id: user, changes: [{ field: "uico", value: "war3mapImported\\usage_used.blp" }] });
+    // An import only a sound's file names (the Sound Editor's file field).
+    await k.tool("set_sound", { name: "UsageHorn", file: "war3mapImported\\usage_horn.flac" });
     await k.save();
 
     // ---- The search: the unit is in a trigger's script and placed twice; the ability is a field of another unit. ----
@@ -3212,6 +3215,16 @@ async function findUsages(page, found) {
     const importUsages = (await run("w3.usages.findFor", { kind: "import", path: "war3mapImported\\usage_used.blp" })).r ?? [];
     if (!importUsages.some((x) => x.category === "Object fields" && x.place?.id === user)) fail(`the unit naming the import isn't listed: ${lit(importUsages)}`);
     if ((await run("w3.usages.findFor", { kind: "variable", name: "UsageFree" })).r?.length !== 0) fail("an unused variable lists uses");
+    // The sound naming the import: under Sounds (not as the sound list's file; the map script declaring the sound may
+    // be listed as a file too), opening the Sound Editor at it.
+    const hornUsages = (await run("w3.usages.findFor", { kind: "import", path: "war3mapImported\\usage_horn.flac" })).r ?? [];
+    if (lit(hornUsages.filter((x) => x.category === "Sounds").map((x) => x.place)) !== lit([{ kind: "sound", name: "gg_snd_UsageHorn" }])
+      || hornUsages.some((x) => /war3map\.w3s/i.test(x.label))) fail(`the sound naming the import isn't listed under Sounds in place of the sound list's file: ${lit(hornUsages)}`);
+    else {
+      await run("w3.usages.openPlace", hornUsages[0].place);
+      await until("the Sound Editor at the sound", () => page.evaluate(`/war3map\\.w3s/i.test(w3.editors.activePath() ?? "") && [...document.querySelectorAll("tr.snd-row.active")].some((e) => /UsageHorn/.test(e.textContent))`), 15000)
+        .catch(() => fail("opening the sound's usage didn't show the Sound Editor at the sound"));
+    }
 
     // ---- The view lists them, and an entry opens its place. ----
     await run("w3.usages.findFor", { kind: "object", id: unit });
@@ -3248,6 +3261,7 @@ async function findUsages(page, found) {
     if ((await verdict({ kind: "variable", name: "UsageVar" })).r !== "no" || !/UsageVar is used/.test((await questions())[0] ?? "")) fail("a used variable wasn't asked about");
     if ((await verdict({ kind: "import", path: "war3mapImported\\usage_used.blp" })).r !== "no" || !/Usage Caster/.test((await questions())[0] ?? "")) fail("a used import wasn't asked about with the unit named");
     if ((await verdict({ kind: "import", path: "war3mapImported\\usage_free.blp" })).r !== "unused") fail("an unused import was asked about");
+    if ((await verdict({ kind: "import", path: "war3mapImported\\usage_horn.flac" })).r !== "no" || !/Sound UsageHorn/.test((await questions())[0] ?? "")) fail("an import only a sound uses wasn't asked about with the sound named");
 
     // ---- The report: the one nothing refers to, with its size and the total. ----
     const report = (await run("w3.usages.unusedImports")).r;
@@ -3268,8 +3282,9 @@ async function findUsages(page, found) {
 /** Rename across the map: Change Object Id gives a custom unit a new id and every reference follows (a trigger's custom
  *  text and the script header, a script file, another unit's trained list, the placed units), a mention in a comment and
  *  a tooltip stays and is listed as not changed; Rename Variable does the same for a variable; refused ones say why and
- *  write nothing (a taken id, a hero's case, a taken name, an editor with unsaved changes); the problems are those of
- *  before; undoing both puts every file of map/ back byte for byte. */
+ *  write nothing (a taken id, a hero's case, a taken name); an editor with unsaved changes is asked about (declined:
+ *  nothing written; agreed: saved through its editor, then renamed); the problems are those of before; undoing both
+ *  puts every file of map/ back byte for byte. */
 async function renameAcrossMap(page, found) {
   const fail = (what) => found.push(`rename across the map: ${what}`);
   try {
@@ -3277,8 +3292,8 @@ async function renameAcrossMap(page, found) {
     const run = (id, ...args) => page.evaluate(`w3.commands.execute(${lit(id)}, ...${lit(args)}).then((r) => ({ r }), (e) => ({ e: String(e?.message ?? e) }))`);
     const mapFiles = () => new Map(walk(join(k.root, "map")).map((p) => [relative(k.root, p).replace(/\\/g, "/"), hash(p)]));
     const text = (rel) => readFileSync(join(k.root, rel), "utf8");
-    await page.evaluate(`(() => { window.__rnAsked = []; window.__rnAnswer = "Change";
-      w3.window.showWarning = async (m, ...a) => { window.__rnAsked.push(m); return a.includes("Change") ? window.__rnAnswer : undefined; };
+    await page.evaluate(`(() => { window.__rnKept = { warn: w3.window.showWarning, info: w3.window.showInfo }; window.__rnAsked = []; window.__rnAnswer = "Change"; window.__rnSave = "Cancel";
+      w3.window.showWarning = async (m, ...a) => { window.__rnAsked.push(m); return a.includes("Change") ? window.__rnAnswer : a.includes("Save and Continue") ? window.__rnSave : undefined; };
       w3.window.showInfo = async () => undefined; })()`);
     const asked = () => page.evaluate(`window.__rnAsked.splice(0)`);
 
@@ -3309,12 +3324,16 @@ async function renameAcrossMap(page, found) {
       const r = await run(...args);
       if (!want.test(r.e ?? "")) fail(`${lit(args)} wasn't refused with ${want}: ${lit(r)}`);
     }
-    // An editor with unsaved changes: refused, naming its file, rather than written behind its back.
+    // An editor with unsaved changes: the user is asked to save exactly those files first; said no, nothing is written
+    // (never behind an open editor's back).
     await run("w3.objectEditor.objectAction", "w3u", barracks, "rename", "Renamed Barracks");
     const dirty = await page.evaluate(`w3.editors.unsavedPaths()`);
     if (!dirty.length) fail("renaming the barracks left no editor unsaved (control)");
+    await asked();
     const busy = await run("w3.usages.changeObjectId", unit, "hzz9");
-    if (!busy.e || !dirty.every((p) => busy.e.includes(p))) fail(`a rename with ${lit(dirty)} unsaved wasn't refused naming them: ${lit(busy)}`);
+    const busyAsked = await asked();
+    if (busy.e || busy.r !== null || busyAsked.length !== 1 || !dirty.every((p) => busyAsked[0].includes(p))) fail(`a rename with ${lit(dirty)} unsaved, save declined: ${lit(busy)}, asked ${lit(busyAsked)}`);
+    if (lit(await page.evaluate(`w3.editors.unsavedPaths()`)) !== lit(dirty)) fail("a declined save changed what is unsaved");
     for (const p of dirty) await page.evaluate(`w3.editors.close(${lit(p)})`);
     await settled(page);
     if (lit([...mapFiles()]) !== lit([...before])) fail("a refused rename changed files in map/");
@@ -3370,7 +3389,28 @@ async function renameAcrossMap(page, found) {
     const after = mapFiles();
     const differ = [...new Set([...before.keys(), ...after.keys()])].filter((p) => before.get(p) !== after.get(p));
     if (differ.length) fail(`after undoing both, these files of map/ differ from before: ${lit(differ)}`);
+
+    // ---- An editor with unsaved changes, save agreed: it is saved through the editor, then the rename runs. ----
+    await run("w3.objectEditor.objectAction", "w3u", barracks, "rename", "Saved Barracks");
+    const dirty2 = await page.evaluate(`w3.editors.unsavedPaths()`);
+    if (!dirty2.length) fail("renaming the barracks again left no editor unsaved (control)");
+    await page.evaluate(`window.__rnSave = "Save and Continue"`);
+    await asked();
+    const agreed = await run("w3.usages.renameVariable", "RenVar", "RenAgreed");
+    await settled(page);
+    const agreedAsked = await asked();
+    if (agreed.e || !agreed.r?.references) fail(`Rename Variable after agreeing to save: ${lit(agreed)}`);
+    if (!dirty2.every((p) => agreedAsked[0]?.includes(p))) fail(`the save question didn't name ${lit(dirty2)}: ${lit(agreedAsked)}`);
+    if ((await page.evaluate(`w3.editors.unsavedPaths()`)).length) fail("an editor is still unsaved after the agreed save");
+    const skinNow = (() => { try { return k.read("war3mapSkin.w3u.json"); } catch { return { custom: [] }; } })();
+    const barracksName = [...modsOf(k.read("war3map.w3u.json").custom.find((o) => o.id === barracks)), ...modsOf(skinNow.custom.find((o) => o.id === barracks))].find((m) => m.field === "unam")?.value;
+    if (barracksName !== "Saved Barracks") fail(`the editor's change wasn't saved before the rename: ${lit(barracksName)}`);
+    if (!(await k.triggers()).file.variables.some((v) => v.name === "RenAgreed")) fail("the variable wasn't renamed after the agreed save");
+    await run("w3.mcp.undo");
+    await settled(page);
+    if (!(await k.triggers()).file.variables.some((v) => v.name === "RenVar")) fail("undo didn't bring back the variable's name");
   } catch (e) { found.push(`rename across the map: ${e.message}`); } finally {
+    await page.evaluate(`(() => { if (window.__rnKept) { w3.window.showWarning = window.__rnKept.warn; w3.window.showInfo = window.__rnKept.info; } })()`).catch(() => {});
     await page.evaluate(`w3.editors.saveAll()`).catch(() => {});
     await settled(page).catch(() => {});
     await page.evaluate(`w3.editors.closeAll()`).catch(() => {});

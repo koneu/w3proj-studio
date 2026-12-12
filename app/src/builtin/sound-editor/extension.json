@@ -24,7 +24,8 @@
       { "id": "w3.sounds.musicVolumeUp", "when": "map", "title": "Increase Music Volume", "category": "Sound Editor" },
       { "id": "w3.sounds.musicVolumeDown", "when": "map", "title": "Decrease Music Volume", "category": "Sound Editor" },
       { "id": "w3.sounds.play", "when": "map", "title": "Sound Editor: Play Sound File", "category": "Sound Editor", "hidden": true },
-      { "id": "w3.sounds.soundAction", "when": "map", "title": "Sound Editor: Rename or Delete a Sound", "category": "Sound Editor", "hidden": true }
+      { "id": "w3.sounds.soundAction", "when": "map", "title": "Sound Editor: Rename or Delete a Sound", "category": "Sound Editor", "hidden": true },
+      { "id": "w3.sounds.reveal", "when": "map", "title": "Sound Editor: Show a Sound", "category": "Sound Editor", "hidden": true }
     ],
     "keybindings": [
       { "key": "ctrl+up", "command": "w3.sounds.moveUp", "when": "soundEditor && !inputFocus" },

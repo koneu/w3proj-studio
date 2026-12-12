@@ -267,6 +267,8 @@ export function unusedWhy(n: Node, hasOtherUsers: boolean): string {
 export interface MapContents {
   units: Placed[];
   doodads: Placed[];
+  /** The special doodads (war3map.doo's `specials`: cliff and ramp pieces), as saved; absent: none known. */
+  specials?: { id?: unknown; x?: unknown; y?: unknown }[];
   /** Object kind of a type id: "w3u", "w3t", "w3b", "w3d" (from the object data). */
   kindOf: (id: string) => string;
   nameOf: (id: string) => string;

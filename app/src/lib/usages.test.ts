@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  blankGenerated, customTextUsages, dropUsages, fileUsages, findUsages, mapInfoUsages, objectFieldUsages, objectPathUsages, placedUsages, scriptUsages,
-  stringUsages, triggerUsages, unusedImportsReport, usageSummary, type ObjectKind, type UsageSources,
+  blankGenerated, customTextUsages, dropUsages, fileUsages, findUsages, mapInfoUsages, objectFieldUsages, objectPathUsages, inSubproject, placedUsages, scriptUsages, soundFileUsages, specialUsages,
+  stringUsages, triggerUsages, unusedImportsReport, usageSummary, type ObjectKind, type Place, type Usage, type UsageSources,
 } from "./usages";
 import type { Eca, Param, TriggerFile, TriggerItem } from "./triggers/wtg";
 
@@ -127,6 +127,43 @@ test("fileUsages and findUsages: the file search's answer and every kind in the 
   assert.deepEqual(findUsages({ kind: "object", id: "h001" }, s).map((u) => u.category), ["Triggers", "Scripts", "Object fields", "Placed objects"]);
   assert.deepEqual(findUsages({ kind: "variable", name: "Nope" }, s), []);
   assert.deepEqual(findUsages({ kind: "import", path: "x\\y.mdx" }, { ...s, files }).map((u) => u.category), ["Files", "Files", "Files"]);
+});
+
+test("specialUsages: the special doodads of the type, by tile, under one entry", () => {
+  const specials = [{ id: "YTlc", x: 3, y: 2 }, { id: "YOlc", x: 4, y: 2 }, { id: "YTlc", x: 9, y: 1 }];
+  const [u, ...rest] = specialUsages(specials, "YTlc", nameOf);
+  assert.deepEqual(rest, []);
+  assert.deepEqual([u.label, u.count, u.place], ["Special doodads: YTlc (YTlc)", 2, { kind: "tile", x: 3, y: 2 }]);
+  assert.deepEqual(u.children?.map((c) => c.label), ["YTlc at tile (3, 2)", "YTlc at tile (9, 1)"]);
+  assert.deepEqual(specialUsages(undefined, "YTlc", nameOf), []);
+  assert.deepEqual(specialUsages("junk" as never, "YTlc", nameOf), []);
+});
+
+test("inSubproject: a chapter's usage led by the chapter, its place the chapter's file (a script line stays one)", () => {
+  const base = "maps/Ch1/";
+  const u = (place: Place): Usage => ({ category: "Triggers", label: "X", count: 1, place });
+  const at = (p: Place) => inSubproject(u(p), base, "Ch1", "map/triggers/triggers.json").place;
+  assert.equal(inSubproject(u({ kind: "info" }), base, "Ch1", "map/war3map.wtg").label, "Ch1: X");
+  assert.deepEqual(at({ kind: "script", path: "maps/Ch1/map/a.j", line: 3 }), { kind: "script", path: "maps/Ch1/map/a.j", line: 3 });
+  assert.deepEqual(at({ kind: "trigger", name: "T" }), { kind: "file", path: "maps/Ch1/map/triggers/triggers.json" });
+  assert.deepEqual(at({ kind: "object", ext: "w3t", id: "I000" }), { kind: "file", path: "maps/Ch1/map/war3map.w3t.json" });
+  assert.deepEqual(at({ kind: "info" }), { kind: "file", path: "maps/Ch1/map/war3map.w3i.json" });
+  assert.deepEqual(at({ kind: "tile", x: 1, y: 2 }), { kind: "file", path: "maps/Ch1/map/war3map.doo.json" });
+  const parent = inSubproject({ ...u({ kind: "point", x: 0, y: 0 }), children: [u({ kind: "point", x: 1, y: 1 })] }, base, "Ch1", "");
+  assert.deepEqual(parent.children?.[0].place, { kind: "file", path: "maps/Ch1/map/war3mapUnits.doo.json" });
+});
+
+test("an import is found as the file of the map's sounds, under Sounds, in place of the sound list's file", () => {
+  const sounds = [{ name: "gg_snd_Horn", file: "war3mapImported\\horn.flac" }, { name: "gg_snd_Other", file: "Sound\\Other.flac" }, { name: "gg_snd_Up", file: "WAR3MAPIMPORTED/HORN.FLAC" }];
+  assert.deepEqual(soundFileUsages(sounds, "war3mapImported\\horn.flac").map((u) => [u.category, u.label, u.place]), [
+    ["Sounds", "Sound Horn", { kind: "sound", name: "gg_snd_Horn" }], ["Sounds", "Sound Up", { kind: "sound", name: "gg_snd_Up" }]]);
+  assert.deepEqual(soundFileUsages([{ name: 3, file: null }] as never, "x"), []);
+  const s: UsageSources = { triggers: null, custom: null, scripts: [], kinds: [], units: [], doodads: [], itemTables: [], nameOf };
+  const files = { files: [{ path: "map/war3map.w3s.json", count: 1 }, { path: "map/lib.j", count: 1 }], raw: ["map/war3map.w3s"], built: [] };
+  const subject = { kind: "import", path: "war3mapImported\\horn.flac" } as const;
+  assert.deepEqual(findUsages(subject, { ...s, files, sounds }).map((u) => [u.category, u.label]), [["Sounds", "Sound Horn"], ["Sounds", "Sound Up"], ["Files", "map/lib.j"]]);
+  // Control: without the sounds known, the sound list's file is listed as a file.
+  assert.deepEqual(findUsages(subject, { ...s, files }).map((u) => u.label), ["map/war3map.w3s.json", "map/lib.j", "map/war3map.w3s"]);
 });
 
 test("usageSummary names the count and the first few places; nothing when unused", () => {

@@ -457,7 +457,7 @@ export async function contents(w3: W3Api, live: LiveSources, saved: Map<string, 
   const savedW3i = await json<{ name?: string; playableWidth?: number; playableHeight?: number; tileset?: string }>("war3map.w3i");
   const strings = await cached("wts", async () => new StringTable(await readWts(w3.workspace, "map/war3map.wts").catch(() => "")));
   const savedUnits = await json<{ units: MapContents["units"] }>("war3mapUnits.doo");
-  const savedDoodads = await json<{ doodads: MapContents["doodads"] }>("war3map.doo");
+  const savedDoodads = await json<{ doodads: MapContents["doodads"]; specials?: unknown }>("war3map.doo");
   const savedRegions = await json<{ regions: MapContents["regions"] }>("war3map.w3r");
   const savedCameras = await json<{ cameras: MapContents["cameras"] }>("war3map.w3c");
   const savedSounds = await json<{ sounds: MapContents["sounds"] }>("war3map.w3s");
@@ -511,6 +511,8 @@ export async function contents(w3: W3Api, live: LiveSources, saved: Map<string, 
   return {
     info: w3i ? { name: strings.resolve(String(w3i.name ?? "")), playableWidth: Number(w3i.playableWidth ?? 0), playableHeight: Number(w3i.playableHeight ?? 0), tileset: String(w3i.tileset ?? "") } : null,
     units, doodads, kindOf, nameOf: (id) => names.get(id) ?? id, custom,
+    // As saved (the terrain editor hands out its placed units and doodads, not the special doodads its cliffs keep).
+    specials: Array.isArray(savedDoodads?.specials) ? savedDoodads.specials as MapContents["specials"] : undefined,
     regions: (lists?.regions as MapContents["regions"] | null | undefined) ?? savedRegions?.regions ?? [],
     cameras: (lists?.cameras as MapContents["cameras"] | null | undefined) ?? savedCameras?.cameras ?? [],
     sounds, triggers, imports: importPaths, objects: objectData,
