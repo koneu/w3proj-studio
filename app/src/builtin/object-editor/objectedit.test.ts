@@ -97,6 +97,17 @@ test("setting, changing and resetting a value", () => {
   assert.deepEqual(o.mods, []);
 });
 
+test("a Button Position X is stored as one whole number, and its game value needs no entry", () => {
+  const bpx = field("ubpx", "int");
+  assert.throws(() => fieldValue(bpx, "1,0"), /takes a number/, "a pair is never a value of it");
+  const o = objectToEdit(file(), "hrif", true);
+  // The game's value is the pair's first number (metadata.ts profileItem): the same X makes no change.
+  setObjectField(o, "w3u", bpx, 0, fieldValue(bpx, "1"), "1");
+  assert.deepEqual(o.mods, []);
+  setObjectField(o, "w3u", bpx, 0, fieldValue(bpx, "3"), "1");
+  assert.deepEqual(o.mods, [{ field: "ubpx", type: "int", value: 3 }]);
+});
+
 test("abilities and doodads store level and data with each value; sets are looked through", () => {
   const f = file();
   const o = objectToEdit(f, "AHbz", true);

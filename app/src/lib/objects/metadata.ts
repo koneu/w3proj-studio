@@ -34,6 +34,20 @@ export function valueTypeOf(metaType: string): ValueType {
   return metaType === "real" ? "real" : metaType === "unreal" ? "unreal" : "string";
 }
 
+/** The Profile keys (lower case) that a metadata file splits into list items: those with a row of `index` 1 or more
+ *  (Buttonpos: ubpx index 0, ubpy index 1). Index 0 alone doesn't say so: a key no other row shares has index 0 too
+ *  (Name, Ubertip, Art), and its value is the whole text, commas and all. */
+export function profileListKeys(rows: Iterable<Record<string, string>>): Set<string> {
+  const out = new Set<string>();
+  for (const r of rows) if (r.slk === "Profile" && r.field && Number(r.index) >= 1) out.add(r.field.toLowerCase());
+  return out;
+}
+
+/** Which item of its Profile value a non-repeating field is, or -1 for the whole value (see profileListKeys). */
+export function profileItem(f: Pick<FieldMeta, "field" | "index">, listKeys: ReadonlySet<string>): number {
+  return f.index >= 0 && listKeys.has(f.field.toLowerCase()) ? f.index : -1;
+}
+
 export interface FieldMeta {
   id: string;
   label: string;
@@ -298,7 +312,9 @@ async function buildKind(w3: W3Api, kind: string, reads: Reads, background: bool
   };
 
   const fields: FieldMeta[] = [];
-  for (const r of parseSlk(await metaText)) {
+  const metaRows = parseSlk(await metaText);
+  const listKeys = profileListKeys(metaRows);
+  for (const r of metaRows) {
     if (!r.ID) continue;
     if (kind === "w3t" && r.useItem !== "1") continue;
     if (kind === "w3u" && r.useUnit !== "1" && r.useHero !== "1" && r.useBuilding !== "1") continue;
@@ -409,7 +425,8 @@ async function buildKind(w3: W3Api, kind: string, reads: Reads, background: bool
         const raw = get ? artValue(get, key, mode) : undefined;
         if (raw === undefined) return undefined;
         if (f.repeat > 0) return listItem(raw, Math.max(0, level - 1)) ?? undefined;
-        return f.index > 0 ? listItem(raw, f.index) : unquote(raw);
+        const item = profileItem(f, listKeys);
+        return item >= 0 ? listItem(raw, item) : unquote(raw);
       }
       const row = tableOf(f.slk)?.get(baseId);
       if (!row) return undefined;
@@ -420,7 +437,7 @@ async function buildKind(w3: W3Api, kind: string, reads: Reads, background: bool
       return v === undefined || v === "-" || v === "_" ? undefined : v;
     },
     reforgedDefault(baseId, f) {
-      if (f.slk !== "Profile" || f.repeat > 0 || f.index > 0) return undefined;
+      if (f.slk !== "Profile" || f.repeat > 0 || profileItem(f, listKeys) >= 0) return undefined;
       const get = profileOf(baseId);
       const raw = get ? reforgedArt(get, f.field.toLowerCase(), "de") : undefined;
       return raw === undefined ? undefined : unquote(raw);

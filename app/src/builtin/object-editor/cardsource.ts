@@ -82,9 +82,7 @@ export function sourceOf(st: EditorState, r: Reader, kind: ObjectKind, id: strin
   if (kind === "w3a" && !icon && !tip && !ubertip) return undefined;
   return {
     kind, id, name, icon,
-    // The game's own value of a Button Position X is the whole "x,y" pair (metadata.ts reads index 0 as the whole
-    // text): the first number is the X; a value the map sets is a single number, which this leaves as it is.
-    x: (get(fs.x) ?? "").split(",")[0], y: get(fs.y) ?? "", hotkey: (get(fs.hotkey) ?? "").trim(),
+    x: get(fs.x) ?? "", y: get(fs.y) ?? "", hotkey: (get(fs.hotkey) ?? "").trim(),
     tip, ubertip, costs, levels,
   };
 }
