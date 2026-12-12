@@ -114,3 +114,51 @@ fn melee_is_left_out_of_a_map_without_the_melee_flag_and_path_needs_points() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("--path"), "{}", String::from_utf8_lossy(&out.stderr));
 }
+
+/// A language added as the Translation Table's Add Language makes it (app/src/builtin/translation-table): its table at
+/// `map/_Locales/deDE.w3mod/war3map.wts` and an entry in the import list (flags 21, as the Import Manager's add writes
+/// it). The check has nothing to say about it (the control: unlisted, it warns), and the table comes out of pack and
+/// unpack byte for byte: a BOM, CRLF, a comment, numbers out of order, a translation the main table lacks.
+#[test]
+fn an_added_language_passes_the_check_and_comes_back_from_pack_and_unpack_byte_for_byte() {
+    let dir = mini_map("locale");
+    let table: &[u8] = b"\xEF\xBB\xBFSTRING 3\r\n// Map info: description\r\n{\r\nEine Karte f\xC3\xBCr Tests.\r\n}\r\n\r\nSTRING 1\r\n{\r\n|cffffcc00Mini-Karte|r\r\n}\r\n\r\nSTRING 2\r\n{\r\ndie Tests\r\n}\r\n";
+    let rel = Path::new("map").join("_Locales").join("deDE.w3mod").join("war3map.wts");
+    std::fs::create_dir_all(dir.join(&rel).parent().unwrap()).unwrap();
+    std::fs::write(dir.join(&rel), table).unwrap();
+    let locale_rows = |r: &Value| -> Vec<String> {
+        r["rows"].as_array().unwrap().iter().filter(|row| row.to_string().contains("_Locales")).map(|row| row.to_string()).collect()
+    };
+    // The control: not on the import list, the check warns about it.
+    let (_, r) = check(&dir, &["--only=problems"]);
+    assert_eq!(rows(&r, "unlistedLocaleTexts").len(), 1, "{r}");
+    // Listed: nothing about it.
+    let list_path = dir.join("map").join("war3map.imp.json");
+    let mut list: Value = serde_json::from_str(&std::fs::read_to_string(&list_path).unwrap()).unwrap();
+    list["files"].as_array_mut().unwrap().push(serde_json::json!({ "flags": 21, "path": "_Locales\\deDE.w3mod\\war3map.wts" }));
+    std::fs::write(&list_path, serde_json::to_string_pretty(&list).unwrap()).unwrap();
+    let (_, r) = check(&dir, &["--only=problems"]);
+    assert!(locale_rows(&r).is_empty(), "{:?}", locale_rows(&r));
+    assert_eq!(std::fs::read(dir.join(&rel)).unwrap(), table, "the check wrote the table");
+
+    // Packed: the archive holds it under its own name, its bytes as they are.
+    let map = dir.join("out").join("Locale.w3x");
+    let run = |args: &[&std::ffi::OsStr]| {
+        let o = common::w3proj_cmd().args(args).output().unwrap();
+        assert!(o.status.success(), "w3proj {args:?}: {}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        o.stdout
+    };
+    run(&["pack".as_ref(), dir.as_os_str(), "-o".as_ref(), map.as_os_str()]);
+    assert_eq!(run(&["cat".as_ref(), map.as_os_str(), "_Locales\\deDE.w3mod\\war3map.wts".as_ref()]), table);
+    // Unpacked into a new project: the same file in the same place, and packed again the same archive entry.
+    let back = dir.join("out").join("unpacked");
+    let trigger_data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/TriggerData.txt");
+    run(&["unpack".as_ref(), map.as_os_str(), back.as_os_str(), "--game".as_ref(), "none".as_ref(), "--trigger-data".as_ref(), trigger_data.as_os_str()]);
+    assert_eq!(std::fs::read(back.join(&rel)).unwrap(), table);
+    let again = dir.join("out").join("Again.w3x");
+    run(&["pack".as_ref(), back.as_os_str(), "-o".as_ref(), again.as_os_str()]);
+    assert_eq!(run(&["cat".as_ref(), again.as_os_str(), "_Locales\\deDE.w3mod\\war3map.wts".as_ref()]), table);
+    // The import list still names it after the round trip.
+    let listed = run(&["cat".as_ref(), again.as_os_str(), "war3map.imp".as_ref()]);
+    assert!(listed.windows(b"_Locales\\deDE.w3mod\\war3map.wts".len()).any(|w| w == b"_Locales\\deDE.w3mod\\war3map.wts"), "the import list lost the table");
+}
