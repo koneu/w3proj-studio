@@ -604,6 +604,8 @@ const SMOKE_MDL = [
   "PivotPoints 1 {", "\t{ 0, 0, 0 },", "}",
 ].join("\r\n") + "\r\n";
 
+// Its waits are a minute: it is the first check of the gate's third smoke part, which starts while the gate's other
+// steps (Rust tests, two more apps) load the PC; it took 258 s there against 38 s alone, and 10 s waits ran out.
 async function importWarnings(page, found) {
   try {
   const fail = (what) => found.push(`import warnings: ${what}`);
@@ -663,9 +665,9 @@ async function importWarnings(page, found) {
     if (!hall || !hall.includes("replaces the game's Buildings\\Human\\TownHall\\TownHall.mdx")) fail(`the replaced game model's warning: ${hall}`);
     const fix = (text, label) => page.evaluate(`(() => { const b = [...(${row(text)}?.querySelectorAll("button.problem-fix") ?? [])].find((x) => x.textContent === ${lit(label)}); if (!b) return false; b.click(); return true; })()`);
     if (!(await fix("war3mapimported\\smokecase.mdx", "Add to import list"))) fail("no Add to import list button");
-    else if (!(await soon(() => listed().some((p) => p.toLowerCase() === "war3mapimported\\smokecase.mdx"), 10000))) fail(`Add to import list: the list holds ${lit(listed())}`);
+    else if (!(await soon(() => listed().some((p) => p.toLowerCase() === "war3mapimported\\smokecase.mdx"), 60000))) fail(`Add to import list: the list holds ${lit(listed())}`);
     if (!(await fix("Buildings\\Human\\TownHall\\TownHall.mdx isn't", "Delete file"))) fail("no Delete file button");
-    else if (!(await soon(() => !onDisk(HALL), 10000))) fail("Delete file left the file");
+    else if (!(await soon(() => !onDisk(HALL), 60000))) fail("Delete file left the file");
     // The checks run again after a fix.
     if (!(await soon(() => page.evaluate(`!${row("war3mapimported\\smokecase.mdx")} && !${row("Buildings\\Human\\TownHall\\TownHall.mdx isn't")}`), 20000))) {
       fail("the listed model or the deleted file is still warned of");
@@ -682,7 +684,7 @@ async function importWarnings(page, found) {
       if (!clicked) return "no Remove button";
       // A row with several versions asks which go first; the file question follows.
       const want = (await page.evaluate(`document.querySelector(".imp-detail .imp-remove")?.textContent`)) === "Remove…" ? 2 : 1;
-      if (!(await soon(() => page.evaluate(`window.__impWarned.length >= ${want}`), 40000))) return "Remove asked nothing about the file";
+      if (!(await soon(() => page.evaluate(`window.__impWarned.length >= ${want}`), 60000))) return "Remove asked nothing about the file";
       const asked = (await page.evaluate(`window.__impWarned[${want - 1}]`));
       if (asked.actions.join() !== "Remove from list,Remove and delete file,Cancel") return `Remove offered ${lit(asked)}`;
       await settled(page);
@@ -695,7 +697,7 @@ async function importWarnings(page, found) {
     else {
       await page.evaluate(`${entryRow}.click()`);
       const box = `document.querySelector(".imp-detail .imp-preview .obj-preview")`;
-      if (!(await soon(() => page.evaluate(`!!${box}?.querySelector("canvas")`), 10000))) fail("selecting an imported model shows no preview canvas");
+      if (!(await soon(() => page.evaluate(`!!${box}?.querySelector("canvas")`), 60000))) fail("selecting an imported model shows no preview canvas");
       else if (!(await soon(() => page.evaluate(`${box}.querySelector(".obj-preview-note")?.textContent === ""`), 20000))) {
         fail(`the model preview says: ${await page.evaluate(`${box}?.textContent`)}`);
       }
@@ -714,13 +716,13 @@ async function importWarnings(page, found) {
     else {
       await page.evaluate(`${textRow}.click()`);
       const box = `document.querySelector(".imp-detail .imp-preview .obj-preview")`;
-      if (!(await soon(() => page.evaluate(`!!${box}?.querySelector("canvas")`), 10000))) fail(`selecting an imported .mdl shows no preview canvas: ${await page.evaluate(`document.querySelector(".imp-detail")?.textContent?.slice(0, 300)`)}`);
+      if (!(await soon(() => page.evaluate(`!!${box}?.querySelector("canvas")`), 60000))) fail(`selecting an imported .mdl shows no preview canvas: ${await page.evaluate(`document.querySelector(".imp-detail")?.textContent?.slice(0, 300)`)}`);
       else if (!(await soon(() => page.evaluate(`${box}.querySelector(".obj-preview-note")?.textContent === ""`), 20000))) {
         fail(`the .mdl preview says: ${await page.evaluate(`${box}?.textContent`)}`);
       }
       const gone = await remove("Remove and delete file", "smoketext");
       if (gone) fail(`the .mdl: ${gone}`);
-      else if (!(await soon(() => !onDisk(TEXT_MODEL) && !listed().some((p) => /smoketext/i.test(p)), 10000))) fail("Remove and delete file left the .mdl or its entry");
+      else if (!(await soon(() => !onDisk(TEXT_MODEL) && !listed().some((p) => /smoketext/i.test(p)), 60000))) fail("Remove and delete file left the .mdl or its entry");
     }
     let why = await remove("Remove from list");
     if (why) fail(why);
@@ -732,7 +734,7 @@ async function importWarnings(page, found) {
     await settled(page);
     why = await remove("Remove and delete file");
     if (why) fail(why);
-    else if (!(await soon(() => !onDisk(MODEL) && !listed().some((p) => /smokecase/i.test(p)), 10000))) fail(`Remove and delete file left ${onDisk(MODEL) ? "the file" : "the entry"}`);
+    else if (!(await soon(() => !onDisk(MODEL) && !listed().some((p) => /smokecase/i.test(p)), 60000))) fail(`Remove and delete file left ${onDisk(MODEL) ? "the file" : "the entry"}`);
 
     // ---- A model per graphics mode (branch import-graphics-mode): imported "Reforged only" it goes below _HD.w3mod\,
     // "Add Classic Version…" stores the Classic one at the plain path, the list shows the two as one row with both
