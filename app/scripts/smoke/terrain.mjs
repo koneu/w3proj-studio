@@ -1510,6 +1510,43 @@ async function mcpDescribeStyle(page, found) {
     // map_info: the new map's margins put the playable middle 256 south of where the mirror tools turn.
     const info = json(await k.tool("map_info"));
     if (lit(info.mirror?.mirrorsAround) !== "[0,0]" || lit(info.mirror?.playableCentre) !== "[0,-256]" || !/not the point the mirror tools turn around/.test(info.mirror?.warning ?? "")) fail(`map_info's mirror centre: ${lit(info.mirror)}`);
+    // mirrorCentre "playable" on these default margins (the two centres differ): sculpt and place, every changed corner and
+    // object has its twin inside the playable area, and a twin that would fall outside is skipped and counted.
+    const area = info.playable, sx = area.left + area.right, sy = area.bottom + area.top;
+    const corners = async () => {
+      const h = json(await k.tool("terrain_info", { left: area.left, bottom: area.bottom, right: area.right, top: area.top, heights: true })).heights;
+      const out = new Map();
+      h.rows.forEach((row, r) => row.forEach((v, c) => out.set(`${Math.round(h.left + c * h.cellSize)},${Math.round(h.top - r * h.cellSize)}`, v)));
+      return out;
+    };
+    const before = await corners();
+    const hill = await k.tool("sculpt_terrain", { mode: "raise", amount: 100, shape: "ellipse", left: area.left + 512, bottom: area.bottom + 384, right: area.left + 1280, top: area.bottom + 1024, mirror: true, mirrorCentre: "playable" });
+    const raisedHill = json(hill);
+    const after = await corners();
+    let moved = 0;
+    for (const [key, was] of before) {
+      const [x, y] = key.split(",").map(Number), gain = after.get(key) - was, twin = after.get(`${sx - x},${sy - y}`) - before.get(`${sx - x},${sy - y}`);
+      if (gain !== twin) { fail(`sculpt with mirrorCentre playable: corner ${key} rose ${gain}, its twin ${twin}`); break; }
+      if (gain > 0) moved++;
+    }
+    if (moved < 4 || raisedHill.mirrorCentre !== "playable") fail(`sculpt with mirrorCentre playable moved ${moved} corners: ${lit(raisedHill)}`);
+    // A hill over the playable area's west edge: its border corners have no twin inside, so they are counted.
+    const edge = json(await k.tool("sculpt_terrain", { mode: "raise", amount: 50, shape: "box", left: area.left - 256, bottom: area.bottom + 2048, right: area.left + 512, top: area.bottom + 2560, mirror: true, mirrorCentre: "playable" }));
+    if (!(edge.twinCornersSkipped > 0)) fail(`a hill over the playable edge didn't count its skipped twin corners: ${lit(edge)}`);
+    const refusedCentre = await k.tool("sculpt_terrain", { mode: "raise", left: 0, bottom: 0, right: 256, top: 256, mirrorCentre: "playable" }).then(() => null, (e) => e.message);
+    if (!/goes with mirror: true/.test(refusedCentre ?? "")) fail(`mirrorCentre without mirror: ${lit(refusedCentre)}`);
+    const knownAt = async () => new Set(json(await k.tool("list_placed", { kind: "doodads", id: "LTbr", all: true })).items.map((p) => `${p.position[0]},${p.position[1]}`));
+    const placedBefore = await knownAt();
+    // Two inside (one on a half unit) and one in the border whose twin would lie outside the playable area.
+    const spots = [[area.left + 700, area.bottom + 500], [area.left + 1333.5, area.top - 777.25], [area.left - 100, area.bottom + 800]];
+    const put = json(await k.tool("place_objects", { kind: "doodads", objects: spots.map(([x, y]) => ({ id: "LTbr", x, y })), ignoreRoom: true, mirror: true, mirrorCentre: "playable" }));
+    const placedNow = [...await knownAt()].filter((p) => !placedBefore.has(p));
+    // A doodad snaps to its grid, so the twins are those of the spots it landed on: every new one has its twin, two pairs in all.
+    const nearBy = (x, y, r) => placedNow.some((p) => { const [px, py] = p.split(",").map(Number); return Math.abs(px - x) < r && Math.abs(py - y) < r; });
+    if (placedNow.length !== 4 || !placedNow.every((p) => { const [px, py] = p.split(",").map(Number); return nearBy(sx - px, sy - py, 1); })) fail(`place_objects with mirrorCentre playable: not two pairs of twins (the sums ${sx}, ${sy}): ${lit(placedNow)}`);
+    for (const [x, y] of spots.slice(0, 2)) if (!nearBy(x, y, 40) || !nearBy(sx - x, sy - y, 40)) fail(`place_objects with mirrorCentre playable: ${x}, ${y} or its twin missing in ${lit(placedNow)}`);
+    if (nearBy(spots[2][0], spots[2][1], 150) || nearBy(sx - spots[2][0], sy - spots[2][1], 150) || put.skipped !== 1 || !/outside the playable area/.test(lit(put.skippedByReason))) fail(`the object whose twin lies outside was not skipped as one: ${lit(put)}`);
+    await k.save();
     const centred = json(await k.tool("new_map", { name: "DescribeCentred", folder: join(dirname(k.root), "centred"), width: 64, height: 64, centred: true, dryRun: true }));
     if (centred.centred !== true || centred.playableWidth !== 52 || centred.playableHeight !== 52) fail(`new_map centred: ${lit(centred)}`);
 

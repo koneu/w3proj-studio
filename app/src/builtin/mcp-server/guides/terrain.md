@@ -41,6 +41,10 @@ camp should be visible as a place, a cliff should say where movement stops, and 
 Going in another order means redoing work: objects follow the ground, but a tile plan doesn't survive new
 cliffs. Look at each stage with terrain_screenshot before the next, using view angled or low, not only top.
 
+For a symmetric map every sculpting, painting, cliff, water and placing tool takes mirror. It turns around the
+whole map's middle; on a map whose border is wider on one side (map_info warns) add mirrorCentre "playable" to
+turn around the playable area's middle, so everything inside has its twin inside.
+
 ## Height
 
 - Flat ground looks dead. Only about 8% of the corners are at plain height on these maps, 30% at most.

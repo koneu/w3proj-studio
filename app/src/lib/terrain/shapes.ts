@@ -7,6 +7,7 @@
 // of two or more points, with round ends. Coordinates are world units.
 
 import { distanceToLine, inArea, type Area } from "./area";
+import { checkMirror, mirroredChange, mirrorSums } from "./mirrorcentre";
 
 export type Point = [number, number];
 export type ToolShape =
@@ -163,8 +164,8 @@ export function cornersNear(t: Place, s: ToolShape, reach: number): { i: number;
 }
 
 /** A shape's twin: the map turned half round its middle. */
-export function twinShape(s: ToolShape, t: Place): ToolShape {
-  const sx = 2 * t.offsetX + (t.width - 1) * TILE, sy = 2 * t.offsetY + (t.height - 1) * TILE;
+export function twinShape(s: ToolShape, t: Place, mirror?: unknown): ToolShape {
+  const [sx, sy] = mirrorSums(mirror, t);
   if (s.kind === "box" || s.kind === "ellipse") {
     const a = s.area;
     return { kind: s.kind, area: { left: sx - a.right, right: sx - a.left, bottom: sy - a.top, top: sy - a.bottom, ...(a.name ? { name: `${a.name}'s twin` } : {}) } };
@@ -174,7 +175,7 @@ export function twinShape(s: ToolShape, t: Place): ToolShape {
 }
 
 /** A ground change made in a shape and, with `mirror`, in its twin too, as one change: the corners of both. */
-export function withTwinShape<T extends Place>(mirror: unknown, s: ToolShape, change: (t: T, s: ToolShape) => number[]): (t: T) => number[] {
-  if (mirror !== undefined && typeof mirror !== "boolean") throw new Error("mirror must be true or false.");
-  return (t) => (mirror === true ? [...new Set([...change(t, s), ...change(t, twinShape(s, t))])] : change(t, s));
+export function withTwinShape<T extends Place & { corners?: object[] }>(mirror: unknown, s: ToolShape, change: (t: T, s: ToolShape) => number[]): (t: T) => number[] {
+  checkMirror(mirror);
+  return (t) => mirroredChange(mirror, t, () => change(t, s), () => change(t, twinShape(s, t, mirror)));
 }

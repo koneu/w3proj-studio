@@ -22,7 +22,10 @@ export interface SpotFacts {
   /** The cliff level at a place: a natural shares its base's. */
   levelAt?(x: number, y: number): number;
   /** Where the map's middle is, for rotated twins. */
+  /** The area whose middle a twin turns around (the map; with mirrorCentre playable, the playable area). */
   whole: { left: number; bottom: number; right: number; top: number };
+  /** With a twin: the area both places must lie in (mirrorCentre playable); none: the grid. */
+  within?: { left: number; bottom: number; right: number; top: number };
 }
 
 const near = (from: Point, list: readonly Point[]) => list.reduce((best, p) => Math.min(best, Math.hypot(from[0] - p[0], from[1] - p[1])), Infinity);
@@ -93,6 +96,7 @@ export function findSpots(kind: SpotKind, f: SpotFacts, count: number, mirror: b
       const here = check(x, y);
       if (!here) continue;
       const twin: [number, number] | undefined = mirror ? [f.whole.left + f.whole.right - x, f.whole.bottom + f.whole.top - y] : undefined;
+      if (twin && f.within && (x < f.within.left || x > f.within.right || y < f.within.bottom || y > f.within.top || twin[0] < f.within.left || twin[0] > f.within.right || twin[1] < f.within.bottom || twin[1] > f.within.top)) continue;
       if (twin && !check(twin[0], twin[1])) continue;
       const score = kind === "camp" ? here.sheltered * 1000 + Math.min(here.fromRoute, 1800) / 3 : Math.min(here.way, 700) - Math.abs(here.fromStart - 5000) / 4 + natural(x, y);
       found.push({ at: [x, y], score: Math.round(score), fromStart: Math.round(here.fromStart), ...(Number.isFinite(here.fromRoute) ? { fromRoute: Math.round(here.fromRoute) } : {}), sheltered: Math.round(here.sheltered * 100) / 100, wayIn: here.way, ...(twin ? { twin } : {}) });

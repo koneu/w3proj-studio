@@ -103,7 +103,9 @@ contradict the request (a water map for a user who asked for forest). Describe t
 - Bases opposite each other, 10,000 to 12,000 apart in a straight line.
 - Before building one half, compare map_info's mirror centre with the middle of the playable area. If they differ,
   a strip along one side has no twin, and what is built there stays unmatched. Fix the centre first, or build
-  inside the part that has twins.
+  inside the part that has twins, or give every mirror tool mirrorCentre "playable" (with mirror: true): it turns
+  around the playable area's middle, so each cell, corner and object inside has its twin inside; what has none
+  is skipped and counted, and the answer names mirrorCentre. The default "map" turns around the whole map's middle.
 - Distances between each start and its mines, trees, shops and expansions must match. Rotating one half
   by 180° around the map's centre gives that, and (x, y) becomes (-x, -y) on a map centred on 0. Use mirror on
   place_objects, fill_rows, place_line and scatter_objects: it places both sides or neither. Without it, one

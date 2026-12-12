@@ -56,6 +56,7 @@ export function selectRemovals<T extends Removable>(list: readonly T[], o: {
 
 /** The twin of a reserved place (as reserve_area's mirror keeps it), for a map `whole`. */
 export function twinKeep<P extends KeepClear>(place: P, whole: Area): P {
+  // `whole`: the area whose middle the twin turns around (the map's, or the playable area's with mirrorCentre).
   if ("points" in place) return { ...place, points: place.points.map(([x, y]) => twinAt(x, y, whole)) } as P;
   const [right, top] = twinAt(place.left, place.bottom, whole), [left, bottom] = twinAt(place.right, place.top, whole);
   return { ...place, left, bottom, right, top } as P;

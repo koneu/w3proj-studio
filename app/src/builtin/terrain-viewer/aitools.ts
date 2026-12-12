@@ -1,6 +1,7 @@
 // What the MCP tools work out for placing things and looking at a map. No editor state in here:
 // a tool passes what it read, and `random` so that tests can repeat a result.
 
+import { checkMirror, mirroredChange, mirrorSums } from "../../lib/terrain/mirrorcentre";
 import { NO_BUILD, NO_WALK, NO_WATER } from "../../lib/terrain/pathing";
 import { addNoise, erode } from "../../lib/terrain/heightmap";
 import { distanceToLine, inArea, type Area } from "../../lib/terrain/area";
@@ -1039,8 +1040,8 @@ export function pocketSpots(x: number, y: number, radius: number, opening: numbe
 }
 
 /** The twin of a place for a mirrored ground change: the map turned half round its middle. */
-export function twinPlace<P extends Area | { points: readonly [number, number][]; width: number } | readonly [number, number]>(place: P, t: Pick<Terrain, "width" | "height" | "offsetX" | "offsetY">): P {
-  const sx = 2 * t.offsetX + (t.width - 1) * 128, sy = 2 * t.offsetY + (t.height - 1) * 128;
+export function twinPlace<P extends Area | { points: readonly [number, number][]; width: number } | readonly [number, number]>(place: P, t: Pick<Terrain, "width" | "height" | "offsetX" | "offsetY">, mirror?: unknown): P {
+  const [sx, sy] = mirrorSums(mirror, t);
   if (Array.isArray(place)) return [sx - (place as readonly number[])[0], sy - (place as readonly number[])[1]] as unknown as P;
   if ("points" in (place as object)) { const line = place as { points: readonly [number, number][]; width: number }; return { ...line, points: line.points.map(([x, y]) => [sx - x, sy - y] as [number, number]) } as unknown as P; }
   const a = place as Area;
@@ -1049,8 +1050,8 @@ export function twinPlace<P extends Area | { points: readonly [number, number][]
 
 /** A ground change done at a place and, with `mirror`, at its twin too, as one change: the corners of both. */
 export function withTwin<P extends Parameters<typeof twinPlace>[0]>(mirror: unknown, place: P, change: (t: Terrain, place: P) => number[]): (t: Terrain) => number[] {
-  if (mirror !== undefined && typeof mirror !== "boolean") throw new Error("mirror must be true or false.");
-  return (t) => (mirror === true ? [...new Set([...change(t, place), ...change(t, twinPlace(place, t))])] : change(t, place));
+  checkMirror(mirror);
+  return (t) => mirroredChange(mirror, t, () => change(t, place), () => change(t, twinPlace(place, t, mirror)));
 }
 
 /** A place scatter_objects fills that is neither a box nor an ellipse: the inside of a polygon (three points or

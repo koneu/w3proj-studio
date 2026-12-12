@@ -33,6 +33,7 @@ import { savedUnitsLayout } from "../../lib/terrain/tftflag";
 import { doodadLightsOf, settlePlacedEdit, startsAddedText, startsNotOpenText, storedFlags, type ModelOf, type SaveRulesIo } from "./placedsave";
 import { meleeFiles, savedMelee, startSurroundings } from "../../lib/terrain/meleesave";
 import { jsonPathOf, mapStrings, projectOpening, readMapDoc, readMapDocStrict, requireMap, terrainFacts } from "../../lib/formats/mapdoc";
+import { checkMirror, mirrorArea, MirrorAbout, mirrorOn, mirroredChange, twinMayLand } from "../../lib/terrain/mirrorcentre";
 import { beyondPlayable, inArea, isBackdrop, isKeptClear, playableArea, readArea, type Area, type KeepClear } from "../../lib/terrain/area";
 import { DEFAULT_UNIT_SIZE, checkRoute, findPockets, nearestObject, type Grid } from "./pathcheck";
 import { CAMP_SIGHT, campsOf } from "./meleecheck";
@@ -140,7 +141,29 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
   /** A tool that changes the project: its handler gets the project opening it was called in (projectOpening), taken before
    *  anything is awaited. What it reads is that project's, and so is what it writes (EditIO.opening, requireStill). */
   const tool = (name: string, run: (args: Record<string, unknown>, call: McpCall, startedIn: string | null) => unknown) =>
-    w3.mcp.registerTool(name, (args, call) => run(args, call, projectOpening(w3.workspace.project())));
+    w3.mcp.registerTool(name, async (args, call) => {
+      const opening = projectOpening(w3.workspace.project());
+      const given = await withMirrorCentre(args);
+      return mirrorAnswer(given, await run(given, call, opening));
+    });
+  /** mirrorCentre "playable" (mirrorcentre.ts): the call's `mirror` becomes a MirrorAbout the playable area, which every
+   *  twin helper follows, so no tool decides it alone. The default "map" leaves `mirror` as it was. */
+  const withMirrorCentre = async (args: Record<string, unknown>): Promise<Record<string, unknown>> => {
+    const centre = args.mirrorCentre;
+    if (centre === undefined) return args;
+    if (centre !== "map" && centre !== "playable") throw new Error("mirrorCentre must be map (the whole map's middle, the default) or playable (the playable area's middle).");
+    if (args.mirror !== true) throw new Error("mirrorCentre goes with mirror: true.");
+    if (centre === "map") return args;
+    const area = await playable().catch(() => null);
+    if (!area) throw new Error("mirrorCentre playable needs the map's info (war3map.w3i) and terrain to be readable.");
+    return { ...args, mirror: new MirrorAbout(area) };
+  };
+  /** What a mirrored ground change left out, in the answer: the corners whose twin lay outside the playable area. */
+  const mirrorAnswer = (args: Record<string, unknown>, answer: unknown) => {
+    const m = args.mirror;
+    if (!(m instanceof MirrorAbout) || typeof answer !== "object" || answer === null || Array.isArray(answer)) return answer;
+    return { ...answer, mirrorCentre: "playable", ...(m.skippedCorners ? { twinCornersSkipped: m.skippedCorners, twinNote: "Those corners have no twin inside the playable area, so none was changed for them." } : {}) };
+  };
   const fileKey = (kind: unknown) => (kind === "doodads" ? "doodads" as const : "units" as const);
   /** Which placement file a type belongs in. The type decides: put in the wrong file, an object
    *  silently isn't what was asked for. */
@@ -884,11 +907,11 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
     tool("reserve_area", async (args, _call, startedIn) => {
       const { name } = args;
       if (typeof name !== "string" || !name.trim()) throw new Error("reserve_area needs a name.");
-      if (args.mirror !== undefined && typeof args.mirror !== "boolean") throw new Error("mirror must be true or false.");
+      checkMirror(args.mirror);
       const [place] = await readKeepClear([args]);
       const own = name.trim(), twinName = `${own} (twin)`;
       // The twin: the place turned 180° around the map's middle, kept as its own area, by the name and " (twin)".
-      const twin = args.mirror === true ? twinKeep(place, wholeMap(await terrainDoc("read"))) : null;
+      const twin = mirrorOn(args.mirror) ? twinKeep(place, mirrorArea(args.mirror, wholeMap(await terrainDoc("read")))) : null;
       // A place that is its own twin (centred on the map) is kept once.
       const same = twin !== null && JSON.stringify(twin) === JSON.stringify(place);
       const changed = await editReserved(startedIn, `Reserve "${own}"`, (all) => [
@@ -977,12 +1000,12 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
         const spacing = Math.max(64, ...sizes.map((fp) => Math.max(fp!.width, fp!.height) * 32));
         plan = forestPlan(grid, {
           anchors, kept: (x, y) => isKeptClear(x, y, keep), inside, ways: waysWide, spacing,
-          ...(args.mirror === true ? { twin: (x: number, y: number) => twinOf(x, y, whole) } : {}),
+          ...(mirrorOn(args.mirror) ? { twin: (x: number, y: number) => twinOf(x, y, mirrorArea(args.mirror, whole)) } : {}),
         });
         // Fewer trees than the land takes: a random part of the spots (a spot and its twin together with mirror).
         if (thinning.target !== undefined || thinning.keep !== undefined) {
           thinnedFrom = plan.spots.length;
-          plan = { ...plan, spots: thinSpots(plan.spots, thinning, random, args.mirror === true ? (x, y) => twinOf(x, y, whole) : undefined) };
+          plan = { ...plan, spots: thinSpots(plan.spots, thinning, random, mirrorOn(args.mirror) ? (x, y) => twinOf(x, y, mirrorArea(args.mirror, whole)) : undefined) };
         }
         if (plan.spots.length > limit) throw new Error(`Nothing was planted: the forest would take ${plan.spots.length.toLocaleString("en-US")} trees, more than the limit of ${limit.toLocaleString("en-US")}. Reserve more, or raise limit (at most 20,000).`);
         // Clumps: each spot's type from the cell it lies in (forestfill.ts clumpTypes), the same for a seed.
@@ -1146,7 +1169,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
         // symmetric: both halves get the same bump at mirrored corners (the noise is of a place and the seed, so the twin's
         // call draws it alike); it also changes the twin place, as mirror does.
         const symmetric = args.symmetric === true;
-        const done = await editGround(startedIn, `Roughen ground in ${shapeName(place)}`, measured.change(withTwinShape(symmetric ? true : args.mirror, place, (t, s) => roughenCorners(t, s, "ellipse", typeof amount === "number" ? amount : 24, random, symmetric ? seed : undefined))));
+        const done = await editGround(startedIn, `Roughen ground in ${shapeName(place)}`, measured.change(withTwinShape(symmetric && !mirrorOn(args.mirror) ? true : args.mirror, place, (t, s) => roughenCorners(t, s, "ellipse", typeof amount === "number" ? amount : 24, random, symmetric ? seed : undefined))));
         return { seed, ...done, ...measured.report(), ...whole };
       }
       if (args.symmetric !== undefined) throw new Error("symmetric is for roughen. The other modes take mirror, which gives both halves the same shape.");
@@ -1195,7 +1218,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       const slopeWidth = givenNumber("slopeWidth", args.slopeWidth, { min: 0, max: 4096, above: true, fallback: 256 });
       if (args.profile !== undefined && args.profile !== "linear" && args.profile !== "smooth") throw new Error("profile must be linear or smooth.");
       const profile = args.profile === "smooth" ? "smooth" as const : "linear" as const;
-      if (args.mirror !== undefined && typeof args.mirror !== "boolean") throw new Error("mirror must be true or false.");
+      checkMirror(args.mirror);
       const rampWidth = givenNumber("rampWidth", args.rampWidth, { min: 0, max: 4096, above: true, fallback: 256 });
       const ramps = bandsOf(args.ramps, "ramps", rampWidth);
       const rampLength = givenNumber("rampLength", args.rampLength, { min: slopeWidth, max: 8192, fallback: Math.max(3 * slopeWidth, 512) });
@@ -1214,9 +1237,8 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
         // The tiles join the map's list once, and only when painted.
         const slot = (tile: string | undefined) => { let at: number | undefined; return tile ? () => (at ??= groundSlot(t, tile, kinds, own.get(t.tileset))) : undefined; };
         const slots = { slope: slot(tiles.tile), top: slot(tiles.topTile) };
-        const changed = new Set(makeTerrace(t, s, o, slots, random, counts));
-        if (args.mirror === true) { const [ts, to] = twinTerrace(s, o, t); for (const i of makeTerrace(t, ts, to, slots, random, counts)) changed.add(i); }
-        return tiles.tile || tiles.topTile ? withCliffTypes(t, [...changed], kinds) : [...changed];
+        const both = mirroredChange(args.mirror, t, () => makeTerrace(t, s, o, slots, random, counts), () => { const [ts, to] = twinTerrace(s, o, t, args.mirror); return makeTerrace(t, ts, to, slots, random, counts); });
+        return tiles.tile || tiles.topTile ? withCliffTypes(t, both, kinds) : both;
       }));
       const missed = counts.rampsAsked - counts.rampsCut;
       return {
@@ -1352,7 +1374,8 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       if (w3.workspace.project()?.root === root) lastMelee = { root, findings: report.findings };
       return meleeView(report, summary, before);
     }),
-    w3.mcp.registerTool("find_spots", async ({ kind, count, mirror }) => {
+    w3.mcp.registerTool("find_spots", async (given) => {
+      const { kind, count, mirror } = await withMirrorCentre(given);
       if (kind !== "camp" && kind !== "expansion") throw new Error("kind must be camp or expansion.");
       await refusePartial("find_spots");
       const f = await meleeFacts(32);
@@ -1362,12 +1385,12 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       const combined = new Uint16Array(f.grid.width * f.grid.height);
       for (const field of f.widest) for (let i = 0; i < combined.length; i++) combined[i] = Math.max(combined[i], field[i]);
       return findSpots(kind, {
-        grid: f.grid, widest: combined, starts, whole: wholeMap(f.handle), levelAt: f.levelAt,
+        grid: f.grid, widest: combined, starts, whole: mirrorArea(mirror, wholeMap(f.handle)), ...(mirror instanceof MirrorAbout ? { within: mirror.area } : {}), levelAt: f.levelAt,
         mines: f.units.filter((u) => u.id === "ngol").map((u) => [u.x, u.y] as [number, number]),
         camps: campsOf(f.units, { level: f.levels }).map((c) => c.centre),
         routes: f.routes.flatMap((r) => (r.points ? [r.points] : [])),
         noBuild: (x, y) => ((pathing.cells[Math.floor((y - t.offsetY) / 32) * pathing.width + Math.floor((x - t.offsetX) / 32)] ?? NO_BUILD) & NO_BUILD) !== 0,
-      }, givenNumber("count", count, { min: 1, max: 30, whole: true, fallback: 12 }), mirror === true);
+      }, givenNumber("count", count, { min: 1, max: 30, whole: true, fallback: 12 }), mirrorOn(mirror));
     }),
     w3.mcp.registerTool("explain_open_ground", async (args) => {
       await refusePartial("explain_open_ground");
@@ -1566,7 +1589,12 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
             }
             shifted.push({ index: i, id, from: [x, y], to: spot });
           }
-          const twin = mirror === true ? twinOf(spot[0], spot[1], whole) : null;
+          const twin = mirrorOn(mirror) ? twinOf(spot[0], spot[1], mirrorArea(mirror, whole)) : null;
+          // With mirrorCentre playable a twin outside the playable area is skipped (never written off the area).
+          if (twin && !twinMayLand(mirror, whole, twin[0], twin[1])) {
+            skipped.push({ index: i, id, x, y, reason: `its twin at ${Math.round(twin[0])}, ${Math.round(twin[1])} is outside the playable area` });
+            continue;
+          }
           const paired = twin && Math.hypot(twin[0] - spot[0], twin[1] - spot[1]) > 16;
           const twinFacing = type.fixedRot ?? (facing + 180) % 360, twinAngle = (twinFacing * Math.PI) / 180;
           const twinArea = twin && paired ? keptOff(twin[0], twin[1]) : undefined;
@@ -1647,7 +1675,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       };
       let map: Awaited<ReturnType<typeof readMap>>;
       const counts = new Map<string, number>();
-      let noRoom = 0, keptClear = 0, capped = false;
+      let noRoom = 0, keptClear = 0, twinOutside = 0, capped = false;
       // Where each went, for the warnings about reserved places (ignoreReserved).
       const put: { id: string; x: number; y: number }[] = [];
       // With a null file nothing is placed: the same spots are found and counted (dryRun).
@@ -1681,9 +1709,10 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
           const spot = await handle.objects.placedSpot(type.kind, id, asked.x, asked.y, angle);
           if (isKeptClear(spot.x, spot.y, keep)) { keptClear++; continue; }
           if (!isBackdrop(type.kind, spot.x, spot.y, edge, whole) && !(await room.fits(type.kind, id, spot.x, spot.y, angle))) { noRoom++; continue; }
-          const twin = args.mirror === true ? twinOf(spot.x, spot.y, whole) : null;
+          const twin = mirrorOn(args.mirror) ? twinOf(spot.x, spot.y, mirrorArea(args.mirror, whole)) : null;
           const twinFacing = type.fixedRot ?? (facing + 180) % 360, twinAngle = (twinFacing * Math.PI) / 180;
           if (twin) {
+            if (!twinMayLand(args.mirror, whole, twin[0], twin[1])) { twinOutside++; continue; }
             if (grounds && !grounds.includes(groundKind(handle.terrain, twin[0], twin[1]))) { wrongGround++; continue; }
             if (isKeptClear(twin[0], twin[1], keep)) { keptClear++; continue; }
             if (!isBackdrop(type.kind, twin[0], twin[1], edge, whole) && !(await room.fits(type.kind, id, twin[0], twin[1], twinAngle))) { noRoom++; continue; }
@@ -1717,7 +1746,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       const onReserved = args.ignoreReserved === true && map!.key === "doodads" ? reservedWarnings(put, map!.reserved) : { count: 0, warnings: [] };
       return {
         ...(args.dryRun === true ? { wouldPlace: total, note: "dryRun: nothing was placed." } : { placed: total }), ...(capped ? { reachedLimit: limit } : {}),
-        ...(onReserved.count ? { warnings: onReserved.warnings, warningCount: onReserved.count } : {}), byType: Object.fromEntries(counts), spotsWithoutRoom: noRoom, spotsKeptClear: keptClear,
+        ...(onReserved.count ? { warnings: onReserved.warnings, warningCount: onReserved.count } : {}), byType: Object.fromEntries(counts), spotsWithoutRoom: noRoom, spotsKeptClear: keptClear, ...(twinOutside ? { spotsTwinOutsidePlayable: twinOutside } : {}),
         ...(grounds ? { spotsOnOtherGround: wrongGround } : {}),
         seed, area,
       };
@@ -1750,7 +1779,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
     tool("remove_objects", async (args, _call, startedIn) => {
       const { items, player } = args;
       const ids = removeIds(args.id, args.ids), filter = removeFilterOf(args.filter);
-      if (args.mirror !== undefined && typeof args.mirror !== "boolean") throw new Error("mirror must be true or false.");
+      checkMirror(args.mirror);
       if (player !== undefined && typeof player !== "number") throw new Error("player must be a number, from 1.");
       // A rectangle is a box here unless shape says otherwise; points make a polygon or a path (shapes.ts).
       const shape = shapeOf({ shape: args.shape ?? (args.points === undefined ? "box" : undefined), points: args.points, width: args.width }, await readArea(w3, args));
@@ -1758,14 +1787,14 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       const contains = shape && shape.kind !== "box" ? (x: number, y: number) => inShape(shape, x, y) : undefined;
       const listed = Array.isArray(items) ? items as { index: number; id: string }[] : null;
       if (!listed && !area && !ids && typeof player !== "number" && !filter) throw new Error("Say what to remove: items, or an area (a region, a rectangle or points), id, ids, filter or player.");
-      if (listed && (args.ids !== undefined || filter || args.mirror === true)) throw new Error("items lists exactly what to remove: don't add ids, filter or mirror to it.");
-      if (args.mirror === true && !area) throw new Error("mirror needs an area (a region, left, bottom, right and top, or points): the twin of that area is cleared too.");
+      if (listed && (args.ids !== undefined || filter || mirrorOn(args.mirror))) throw new Error("items lists exactly what to remove: don't add ids, filter or mirror to it.");
+      if (mirrorOn(args.mirror) && !area) throw new Error("mirror needs an area (a region, left, bottom, right and top, or points): the twin of that area is cleared too.");
       // A filter is about destructables and doodads: that file unless the call says units.
       const key = filter && args.kind === undefined ? "doodads" as const : fileKey(args.kind);
       if (filter && key !== "doodads") throw new Error(`filter ${filter} is for destructables and doodads: kind must be doodads.`);
-      const needsEditor = !!filter || args.mirror === true;
+      const needsEditor = !!filter || mirrorOn(args.mirror);
       const handle = needsEditor ? await terrainDoc("read") : null;
-      const whole = args.mirror === true && handle ? wholeMap(handle) : null;
+      const whole = mirrorOn(args.mirror) && handle ? mirrorArea(args.mirror, wholeMap(handle)) : null;
       // Which ids are trees: the game's table says (targType), as the melee tools read it.
       const treeIds = filter === "trees" ? new Set(parseSlk(await w3.game.readText("Units\\DestructableData.slk")).filter((r) => r.targType === "tree").map((r) => r.DestructableID)) : null;
       let removed = 0, here = 0, there = 0;
@@ -1798,7 +1827,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
         removed = gone.size;
         f.list.splice(0, f.list.length, ...f.list.filter((e) => !gone.has(e)));
       });
-      return { removed, ...(args.mirror === true ? { inArea: here, inTwin: there } : {}) };
+      return { removed, ...(mirrorOn(args.mirror) ? { inArea: here, inTwin: there } : {}) };
     }),
     // The terrain editor's Properties panel for AI tools: the same fields per type, the same checks, all or nothing.
     tool("set_object_properties", async ({ kind, items, properties }, _call, startedIn) => {

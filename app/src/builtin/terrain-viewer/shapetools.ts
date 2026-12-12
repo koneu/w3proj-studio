@@ -2,6 +2,7 @@
 // No editor state in here: mcptools.ts passes the terrain, as for aitools.ts.
 
 import { distanceToLine } from "../../lib/terrain/area";
+import { mirrorSums } from "../../lib/terrain/mirrorcentre";
 import { pointList, shapeCorners, twinShape, type Point, type ToolShape } from "../../lib/terrain/shapes";
 import { slopeGrid, steepestNear, STEEP_NOTE_SLOPE, WALKABLE_NOTE } from "../../lib/terrain/slope";
 import { planTerrace, type TerraceOptions, type TerraceRamp } from "../../lib/terrain/terrace";
@@ -94,9 +95,9 @@ export function makeTerrace(t: Terrain, s: ToolShape, o: TerraceOptions, slots: 
 }
 
 /** make_terrace's twin: the shape and its ramps turned half round the map. */
-export function twinTerrace(s: ToolShape, o: TerraceOptions, t: Terrain): [ToolShape, TerraceOptions] {
-  const sx = 2 * t.offsetX + (t.width - 1) * TILE, sy = 2 * t.offsetY + (t.height - 1) * TILE;
-  return [twinShape(s, t), { ...o, ramps: o.ramps.map((r) => ({ ...r, points: r.points.map(([x, y]) => [sx - x, sy - y] as Point) })) }];
+export function twinTerrace(s: ToolShape, o: TerraceOptions, t: Terrain, mirror?: unknown): [ToolShape, TerraceOptions] {
+  const [sx, sy] = mirrorSums(mirror, t);
+  return [twinShape(s, t, mirror), { ...o, ramps: o.ramps.map((r) => ({ ...r, points: r.points.map(([x, y]) => [sx - x, sy - y] as Point) })) }];
 }
 
 /** The corners paint_slopes paints: not the map's unplayable boundary, slope (slope.ts cornerSlope) above `above` and,
