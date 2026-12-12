@@ -682,6 +682,11 @@ async function commandCard(page, found) {
       await page.evaluate(`void w3.commands.execute("w3.objectEditor.open", "w3u", ${lit(id)})`);
       if (!(await soon(() => page.evaluate(`!!document.querySelector('.obj-card-btn[data-button=${JSON.stringify(button)}]')`), 30000)))
         fail(`${id}'s card on a map without ability and upgrade files has no ${button}: ${lit(await page.evaluate(`[...document.querySelectorAll(".obj-card-btn")].map((b) => b.dataset.button)`))}`);
+      // Where the game's data puts it (Buttonpos=0,2 for Defend; the X is the pair's first number, not the pair).
+      if (id === "hfoo") {
+        const pos = await page.evaluate(`document.querySelector('.obj-card-btn[data-button="ability:Adef"]')?.dataset.pos ?? null`);
+        if (pos !== "0,2") fail(`the Footman's Defend stands at ${lit(pos)}, not 0,2`);
+      }
     }
     await page.evaluate(`w3.editors.closeAll()`);
     const make = async (name) => {

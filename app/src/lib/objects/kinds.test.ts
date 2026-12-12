@@ -53,12 +53,19 @@ const FILES: Record<string, string> = {
   "Units\\DoodadThing.txt": "",
   "Doodads\\DoodadMetaData.slk": slk([META, metaRow({ ID: "dcat", field: "category", slk: "Doodads", sort: "1", type: "string" })]),
   "Doodads\\Doodads.slk": slk([["doodID", "category", "Name", "comment"], ["LTlt", "t", "WESTRING_DOOD_ONE", ""], ["LMis", "", "WESTRING_GONE", "Plain name"]]),
-  "Units\\UpgradeMetaData.slk": slk([META]),
+  "Units\\UpgradeMetaData.slk": slk([META,
+    metaRow({ ID: "gbpx", field: "Buttonpos", slk: "Profile", index: "0", sort: "1", type: "int" }),
+    metaRow({ ID: "gbpy", field: "Buttonpos", slk: "Profile", index: "1", sort: "2", type: "int" }),
+    metaRow({ ID: "gtip", field: "Tip", slk: "Profile", index: "0", sort: "3", type: "string" }),
+    metaRow({ ID: "greq", field: "Requires", slk: "Profile", index: "-1", sort: "4", type: "techList" }),
+    metaRow({ ID: "gma1", field: "Missileart", slk: "Profile", index: "0", sort: "5", type: "model" }),
+    metaRow({ ID: "gma2", field: "Missileart", slk: "Profile", index: "1", sort: "6", type: "model" }),
+  ]),
   "Units\\UpgradeData.slk": slk([["upgradeid", "maxlevel", "race"], ["Rhme", "3", "human"], ["Rxxx", "", ""]]),
 };
 
 const PROFILE: Record<string, string> = {
-  "War3.w3mod:Units/HumanUnitFunc.txt": '[hfoo]\nArt=base.blp\nArt:hd=hd.blp\nButtonpos=2,3\nName="old"\n[Rhme]\nBufftip=Iron Forged Swords\n',
+  "War3.w3mod:Units/HumanUnitFunc.txt": '[hfoo]\nArt=base.blp\nArt:hd=hd.blp\nButtonpos=2,3\nName="old"\n[Rhme]\nBufftip=Iron Forged Swords\nButtonpos=1,2\nTip="Up, then more"\nRequires=Rabc,Rdef\nMissileart="a,b.mdl",c.mdl\n',
   "War3.w3mod:Units/HumanUnitStrings.txt": "[Hpal]\nName=Paladin\n[hkni]\nName=\"Knight, Sir\"\n",
   "War3.w3mod:_Locales/dede.w3mod:Units/HumanUnitStrings.txt": "[hfoo]\nName=Fusssoldat\n",
   "War3.w3mod:Units/SubFolder/Other.txt": "[hfoo]\nName=not this one\n",
@@ -164,6 +171,17 @@ test("profile values take the graphics mode, the list index, or the plain text",
   assert.equal(k.defaultValue("hfoo", await named("ubut"), 0), "3", "second of a list");
   assert.equal(k.defaultValue("hfoo", await named("unam"), 0), "Fusssoldat");
   assert.equal(k.defaultValue("htow", await named("unam"), 0), undefined);
+});
+
+test("index 0 is a list's first item only where another field takes a later one; else the whole text", async () => {
+  const k = await loadKind(game.w3, "w3q");
+  const of = (id: string) => k.defaultValue("Rhme", k.fieldById.get(id)!, 0);
+  assert.equal(of("gbpx"), "1", "Button Position X: the pair's first number, not the pair");
+  assert.equal(of("gbpy"), "2");
+  assert.equal(of("gtip"), "Up, then more", "index 0, no other field on the key: the whole text");
+  assert.equal(of("greq"), "Rabc,Rdef", "index -1: the whole value");
+  assert.equal(of("gma1"), "a,b.mdl", "a comma inside quotes stays in its item");
+  assert.equal(of("gma2"), "c.mdl");
 });
 
 test("levels: abilities and upgrades count them, nothing else does", async () => {
