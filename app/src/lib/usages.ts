@@ -26,10 +26,11 @@ export type Place =
   | { kind: "object"; ext: string; id: string; field?: string }
   | { kind: "point"; x: number; y: number; id?: string; editorId?: number }
   | { kind: "file"; path: string }
+  | { kind: "sound"; name: string }
   | { kind: "info" };
 
 /** The kinds of place, in the order the view lists them. */
-export const CATEGORIES = ["Triggers", "Scripts", "Object fields", "Drop tables", "Placed objects", "Map info", "Files"] as const;
+export const CATEGORIES = ["Triggers", "Scripts", "Object fields", "Drop tables", "Placed objects", "Map info", "Sounds", "Files"] as const;
 export type Category = (typeof CATEGORIES)[number];
 
 export interface Usage {
@@ -269,6 +270,19 @@ export function mapInfoUsages(info: unknown, id: string): Usage[] {
   return out;
 }
 
+/** The map's sounds (war3map.w3s, the Sound Editor's list) whose file is the import. */
+export function soundFileUsages(sounds: readonly { name?: unknown; file?: unknown }[] | undefined, path: string): Usage[] {
+  const out: Usage[] = [];
+  for (const s of listOf<{ name?: unknown; file?: unknown } | null>(sounds)) {
+    if (typeof s?.file !== "string" || typeof s.name !== "string" || !samePathRef(s.file, path)) continue;
+    out.push({ category: "Sounds", label: `Sound ${s.name.replace(/^gg_snd_/, "")}`, detail: "its sound file", count: 1, place: { kind: "sound", name: s.name } });
+  }
+  return out;
+}
+
+/** The sound list's own file: its references are the sounds (soundFileUsages) when those are known. */
+const SOUND_LIST = /^map\/war3map\.w3s(\.json)?$/i;
+
 /** An import's references found by the file search (builtin/import-manager/references.ts `findPathRefs`), as usages. */
 export function fileUsages(refs: { files: { path: string; count: number }[]; raw: string[]; built: { path: string; lines: number[] }[] }): Usage[] {
   return [
@@ -293,6 +307,9 @@ export interface UsageSources {
   nameOf: (id: string) => string;
   /** Imports: the file search's answer for the path (the caller runs it: it reads the project's files). */
   files?: { files: { path: string; count: number }[]; raw: string[]; built: { path: string; lines: number[] }[] };
+  /** The map's sounds (the Sound Editor's list, its unsaved changes included): an import is found as a sound's file.
+   *  Absent: the sound list's file is searched as a file. */
+  sounds?: { name: string; file: string }[];
   /** The map's script language: the triggers' custom script is in it (script files go by their extension). */
   language?: ScriptLanguage;
   /** For a rewrite: whether an object field is meant to hold ids (its metadata type); one that isn't (a tooltip naming
@@ -547,7 +564,10 @@ export function stringUsages(s: Pick<UsageSources, "triggers" | "custom" | "scri
 /** All usages of a subject in the sources, listed by category in the view's order. */
 export function findUsages(subject: Subject, s: UsageSources): Usage[] {
   if (subject.kind === "import") {
-    return [...fileUsages(s.files ?? { files: [], raw: [], built: [] }), ...objectPathUsages(s.kinds, subject.path, s.nameOf)].sort(byCategory);
+    const refs = s.files ?? { files: [], raw: [], built: [] };
+    // With the sounds known, the sound list's file is listed as its sounds, each opening in the Sound Editor.
+    const files = s.sounds ? { ...refs, files: refs.files.filter((f) => !SOUND_LIST.test(f.path)), raw: refs.raw.filter((p) => !SOUND_LIST.test(p)) } : refs;
+    return [...fileUsages(files), ...objectPathUsages(s.kinds, subject.path, s.nameOf), ...(s.sounds ? soundFileUsages(s.sounds, subject.path) : [])].sort(byCategory);
   }
   return refKindsFor(subject).flatMap((k) => k.find(subject, s)).sort(byCategory);
 }

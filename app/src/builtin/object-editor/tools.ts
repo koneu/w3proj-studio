@@ -12,12 +12,8 @@ import { MCP_EDITS_SERVICE, type McpEditsService } from "../../extensions/servic
 import { capped, jsonPathOf, mapStrings, readMapDoc, readMapDocStrict, requireMap, terrainFacts } from "../../lib/formats/mapdoc";
 import { StringTable } from "../../lib/formats/wts";
 import { nextFreeId, type KindData } from "../../lib/objects/metadata";
-import { idsUsedBy, modsOf } from "../../lib/objects/refs";
-import { isNotFoundError } from "../../lib/oserror";
-import { triggerRefs } from "../../lib/triggers/refs";
-import { parseTriggerData } from "../../lib/triggers/triggerdata";
-import { textTriggers, type CustomTextFile, type TriggerFile } from "../../lib/triggers/wtg";
-import { readTriggerFiles, TRIGGERS_ROOT, wtgPath } from "../../lib/triggers/project";
+import { modsOf } from "../../lib/objects/refs";
+import { usageSummary, type Usage } from "../../lib/usages";
 import { dummyFieldsFor, type DummyField } from "./dummyunit";
 import { addCustomObject, fieldLevel, fieldValue, NEGATIVE_REALS_SETTING, objectToEdit, rawOnlySkin, removeObject, setObjectField, type EditFile } from "./objectedit";
 import { changedFields, compactLine, gameFields, gameObjectList, mapObjectList, modelPacks, OBJECT_KINDS, objectName, type MapObject, type MapObjects } from "./objectinfo";
@@ -51,91 +47,22 @@ export function campaignListed(own: MapObjects, campaign: Pick<Campaign, "custom
   return { custom: campaign.custom.filter((o) => o.id && !ids.has(o.id)), original: campaign.original.filter((o) => !bases.has(o.base)) };
 }
 
-/** The lines of a script text that name `id` as an object code: JASS 'h000', Lua FourCC("h000") or 'h000', a
- *  string "h000" (1-based line numbers, each once). */
-export function scriptLines(text: string, id: string): number[] {
-  const esc = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const re = new RegExp(`(['"])${esc}\\1`);
-  const out: number[] = [];
-  text.split(/\r?\n/).forEach((line, i) => { if (re.test(line)) out.push(i + 1); });
-  return out;
-}
+/** What the Usages search (lib/usages.ts through w3.usages.list) answers for one subject. */
+export interface UsesFound { usages: Usage[]; unreadable: string[] }
 
-/** What still names an object after it's gone from the object data. `unchecked`: files that are there but couldn't be
- *  read, so whatever they name isn't known (they aren't taken for files that name nothing). */
-export interface Uses {
-  objects: string[];
-  placed: number;
-  guiTriggers: string[];
-  customScripts: string[];
-  mapScript: { file: string; lines: number[] }[];
-  unchecked: string[];
-}
-
-/** One sentence per kind of use, for a tool's answer; "" when nothing names it. */
-export function describeUses(id: string, u: Uses): string {
-  const parts: string[] = [];
-  const few = (list: string[]) => (list.length > 5 ? `${list.slice(0, 5).join(", ")} and ${list.length - 5} more` : list.join(", "));
-  if (u.mapScript.length) parts.push(u.mapScript.map((s) => `${s.file} (line${s.lines.length === 1 ? "" : "s"} ${few(s.lines.map(String))})`).join(", "));
-  if (u.customScripts.length) parts.push(`the custom script of ${few(u.customScripts)}`);
-  if (u.guiTriggers.length) parts.push(`the trigger${u.guiTriggers.length === 1 ? "" : "s"} ${few(u.guiTriggers)}`);
-  if (u.objects.length) parts.push(`the object${u.objects.length === 1 ? "" : "s"} ${few(u.objects)}`);
-  if (u.placed) parts.push(`${u.placed} placed object${u.placed === 1 ? "" : "s"}`);
-  const still = parts.length ? `${id} is still named by ${parts.join("; ")}: those aren't changed, and now refer to nothing.` : "";
-  const unknown = u.unchecked.length ? `Not checked, as ${u.unchecked.length === 1 ? "it is" : "they are"} there but can't be read: ${u.unchecked.join(", ")}.` : "";
+/** The tool's sentence about what still names `id`, from the Usages search's answer; "" when nothing does. */
+export function describeUses(id: string, u: UsesFound): string {
+  const summary = usageSummary(id, u.usages, 8);
+  const still = summary ? `${summary.replace(/\.$/, "")}: those aren't changed, and now refer to nothing.` : "";
+  const unknown = u.unreadable.length ? `Not checked, as ${u.unreadable.length === 1 ? "it is" : "they are"} there but can't be read: ${u.unreadable.join(", ")}.` : "";
   return [still, unknown].filter(Boolean).join(" ");
 }
 
-/** Reads a project file's text: null when it isn't there; throws when it's there but can't be read. */
-const textOrNull = (w3: W3Api, path: string) => w3.workspace.readText(path).then((t) => t, (e) => { if (isNotFoundError(e)) return null; throw e; });
-
-/** What in the open project names `id` (see Uses): the map script, custom script triggers, GUI triggers' object
- *  codes, other objects' fields (`prefix`'s object data, every kind) and placed objects. */
-export async function usesOf(w3: W3Api, id: string, prefix: string): Promise<Uses> {
-  const u: Uses = { objects: [], placed: 0, guiTriggers: [], customScripts: [], mapScript: [], unchecked: [] };
-  const ids = new Set([id]);
-  for (const [label, ext] of Object.entries(OBJECT_KINDS)) {
-    const name = `map/${prefix}.${ext}.json`;
-    let doc: MapObjects | null;
-    // With the Skin file's fields and objects, as the Object Editor shows them.
-    try {
-      doc = withSkin(await readMapDocStrict<EditFile>(w3, name), await readMapDocStrict<EditFile>(w3, `map/${prefix}Skin.${ext}.json`)) as MapObjects | null;
-    } catch { u.unchecked.push(name.slice(4).replace(/\.json$/, "")); continue; }
-    for (const o of [...(doc?.custom ?? []), ...(doc?.original ?? [])]) {
-      if (idsUsedBy(o as Parameters<typeof idsUsedBy>[0], ids).length) u.objects.push(`${o.id ?? o.base} (${label})`);
-    }
-  }
-  for (const [name, list] of [["war3mapUnits.doo", "units"], ["war3map.doo", "doodads"]] as const) {
-    try {
-      const doc = await readMapDocStrict<Record<string, { id?: string }[]>>(w3, `map/${name}.json`);
-      u.placed += (doc?.[list] ?? []).filter((p) => p.id === id).length;
-    } catch { u.unchecked.push(name); }
-  }
-  for (const file of ["war3map.j", "war3map.lua"]) {
-    try {
-      const text = await textOrNull(w3, `map/${file}`);
-      const lines = text === null ? [] : scriptLines(text, id);
-      if (lines.length) u.mapScript.push({ file, lines });
-    } catch { u.unchecked.push(file); }
-  }
-  // The triggers: GUI ones by their parameters' object codes, those in custom script by their text.
-  let triggers: TriggerFile | null = null;
-  let custom: CustomTextFile | null = null;
-  const wtg = wtgPath(w3.workspace.files());
-  if (wtg) {
-    try {
-      const read = await readTriggerFiles(w3.workspace, wtg, async () => parseTriggerData(await w3.game.readText("UI\\TriggerData.txt")));
-      triggers = read.file;
-      custom = read.custom;
-      for (const t of triggerRefs(triggers).get(id) ?? []) u.guiTriggers.push(t);
-    } catch { u.unchecked.push(wtg === TRIGGERS_ROOT ? "map/triggers" : "war3map.wtg"); }
-  }
-  if (custom) {
-    const names = triggers ? textTriggers(triggers).map((t) => t.name) : [];
-    if (custom.header && scriptLines(custom.header, id).length) u.customScripts.push("the map (its header)");
-    custom.texts.forEach((t, i) => { if (t && scriptLines(t, id).length) u.customScripts.push(names[i] ?? `trigger ${i}`); });
-  }
-  return u;
+/** What in the open project still names `id`, by the Usages search (lib/usages.ts, through the Object Manager's
+ *  w3.usages.list): scripts, triggers, other objects, placed ones, drop tables, the map info. */
+export async function usesOf(w3: W3Api, id: string): Promise<UsesFound> {
+  const found = await w3.commands.execute<{ results: { usages: Usage[] }[]; unreadable: string[] }>("w3.usages.list", [{ kind: "object", id }]);
+  return { usages: found?.results?.[0]?.usages ?? [], unreadable: found?.unreadable ?? [] };
 }
 
 export interface ObjectToolDeps {
@@ -330,7 +257,10 @@ export function registerObjectTools(w3: W3Api, ctx: ExtensionContext, deps: Obje
       });
       // What still names it, from the files as they are now (the edit is saved); not another project's.
       if (w3.workspace.project()?.root !== root) return `Removed ${String(id)}. Another project was opened since, so what still names it wasn't looked at.`;
-      const found = await usesOf(w3, String(id), prefix);
+      let found: UsesFound;
+      try { found = await usesOf(w3, String(id)); } catch (e) {
+        return `Removed ${String(id)}. What still names it couldn't be looked at (${e instanceof Error ? e.message : String(e)}). list_problems shows what's left.`;
+      }
       if (w3.workspace.project()?.root !== root) return `Removed ${String(id)}. Another project was opened since, so what still names it wasn't looked at.`;
       const uses = describeUses(String(id), found);
       const chapters = prefix === "war3campaign" ? " Its chapter maps' own scripts and placed objects weren't looked at: open each to check." : "";

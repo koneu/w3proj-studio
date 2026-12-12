@@ -35,6 +35,7 @@ export function openPlace(w3: W3Api, p: Place): Promise<unknown> {
     case "object": return w3.commands.execute("w3.objectEditor.open", p.ext, p.id);
     case "point": return w3.commands.execute("w3.terrain.showPoint", p.x, p.y, p.id !== undefined ? { id: p.id, editorId: p.editorId } : undefined);
     case "file": return w3.editors.open(p.path);
+    case "sound": return w3.commands.execute("w3.sounds.reveal", p.name);
     case "info": return w3.commands.execute("w3.mapInfo.open");
   }
 }
@@ -63,7 +64,7 @@ export function registerUsages(w3: W3Api, gather: () => Promise<MapContents>): D
     const s: UsageSources = {
       triggers: c.triggers, custom: c.customText ?? null, scripts, kinds: c.objects as UsageSources["kinds"],
       units: c.units as unknown as UsageSources["units"], doodads: c.doodads as unknown as UsageSources["doodads"],
-      itemTables: c.itemTables, mapInfo: c.mapInfo, nameOf: c.nameOf,
+      itemTables: c.itemTables, mapInfo: c.mapInfo, nameOf: c.nameOf, sounds: c.sounds,
     };
     return { c, s, unreadable };
   };
@@ -208,6 +209,12 @@ export function registerUsages(w3: W3Api, gather: () => Promise<MapContents>): D
       if (s) return find(s);
     }),
     w3.commands.register("w3.usages.findFor", (subject: unknown) => find(asSubject(subject)).catch((e) => { fail(e); throw e; })),
+    // The usages of each subject, nothing shown (MCP delete_object's answer): { results: [{ subject, name, usages }],
+    // unreadable }, the results in the subjects' order.
+    w3.commands.register("w3.usages.list", async (raw: unknown) => {
+      if (!Array.isArray(raw)) throw new Error("w3.usages.list takes a list of subjects.");
+      return search(raw.map(asSubject));
+    }),
     // Which of the objects stand on the map or are named by a GUI trigger (the Tech Tree's orphan check); the ids in the list that do.
     w3.commands.register("w3.usages.placed", async (ids: unknown) => {
       if (!Array.isArray(ids) || ids.some((i) => typeof i !== "string")) throw new Error("w3.usages.placed takes a list of object ids.");

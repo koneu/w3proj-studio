@@ -189,6 +189,13 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       editor.remove(s);
       return true;
     }),
+    // Opens the Sound Editor at a map sound (a usage's place, lib/usages.ts).
+    w3.commands.register("w3.sounds.reveal", async (name: unknown) => {
+      if (typeof name !== "string" || !name) throw new Error("w3.sounds.reveal takes a sound name.");
+      await w3.commands.execute("w3.sounds.open");
+      if (!current) throw new Error("The Sound Editor didn't open.");
+      current.select(name);
+    }),
     { dispose: stopPlaying },
     // Move Sound Variable Up/Down, Sort Sound Variables (one undo step each; false = nothing to move) and the preview volume.
     w3.commands.register("w3.sounds.moveUp", () => needEditor().move(-1)),

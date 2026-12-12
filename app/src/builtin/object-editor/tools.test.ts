@@ -6,7 +6,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ExtensionContext, W3Api } from "../../extensions/api";
 import type { FieldMeta, KindData } from "../../lib/objects/metadata";
-import { describeUses, registerObjectTools, scriptLines } from "./tools";
+import { describeUses, registerObjectTools } from "./tools";
+import { findUsages, type Subject, type UsageSources } from "../../lib/usages";
+import type { TriggerFile } from "../../lib/triggers/wtg";
 import { fakeReadTriggers } from "../../lib/testhelpers/triggers";
 
 const objects = (custom: object[], original: object[] = []) => JSON.stringify({ format: "w3proj.objects/1", version: 3, original, custom });
@@ -30,7 +32,7 @@ function kindData(kind: string): KindData {
 function project(root: string, files: Record<string, string | null>) {
   const tools = new Map<string, (args: Record<string, unknown>) => Promise<unknown>>();
   /** `openRoot`: another project opened (the API answers for it); `beforeEdit`: runs as an edit starts. */
-  const hooks: { openRoot?: string; beforeEdit?: () => void } = {};
+  const hooks: { openRoot?: string; beforeEdit?: () => void; usages?: (subjects: unknown) => unknown } = {};
   const none = { dispose() {} };
   const notFound = (p: string) => new Error(`${p}: No such file or directory (os error 2)`);
   const abs = (p: string) => (p.startsWith("/") ? p : `${root}/${p}`);
@@ -56,6 +58,13 @@ function project(root: string, files: Record<string, string | null>) {
       }),
     },
     mcp: { registerTool: (name: string, f: (args: Record<string, unknown>) => Promise<unknown>) => { tools.set(name, f); return none; } },
+    // The Object Manager's Usages search (w3.usages.list): what `hooks.usages` answers, else nothing found.
+    commands: {
+      execute: async (id: string, ...args: unknown[]) => {
+        if (id !== "w3.usages.list") throw new Error(`unexpected command ${id}`);
+        return hooks.usages ? hooks.usages(args[0]) : { results: [{ usages: [] }], unreadable: [] };
+      },
+    },
     workspace: {
       project: () => ({ root: hooks.openRoot ?? root, name: "P", manifest: {}, default_output: "" }),
       files: () => Object.keys(files).filter((p) => p.startsWith(`${root}/`)).map((p) => ({ path: p.slice(root.length + 1), size: 1, modified: 1 })),
@@ -164,35 +173,46 @@ test("a chapter whose campaign object data can't be read fails, never passes for
   await assert.rejects(p.call("set_object_fields", { kind: "units", id: "c001", changes: [{ field: "uhpm", value: 1 }] }), /campaign's can't be read/);
 });
 
-test("delete_object names what still uses the object: map script, custom scripts, GUI triggers, objects, placed ones", async () => {
+test("delete_object answers from the Usages search (lib/usages.ts): what still names the object, and what couldn't be read", async () => {
   const root = "/map";
-  const wtg = { reforged: true, version: 7, counts: [], unknown: 0, variables: [], items: [
-    { type: 8, name: "Spawn", description: "", isComment: false, id: 1, enabled: true, isCustom: false, initiallyOff: false, runOnInit: false, parent: 0,
-      ecas: [{ kind: 2, name: "CreateNUnitsAtLoc", enabled: true, params: [{ type: 3, value: "h000" }], children: [] }] },
-    { type: 8, name: "Setup", description: "", isComment: false, id: 2, enabled: true, isCustom: true, initiallyOff: false, runOnInit: false, parent: 0, ecas: [] },
-  ] };
   const p = project(root, {
     [`${root}/map/war3map.w3u.json`]: objects([{ id: "h000", base: "hfoo", mods: [] }, { id: "h001", base: "hbar", mods: [mod("uabi", "h000,Aloc", "string")] }]),
-    [`${root}/map/war3map.j`]: "function main takes nothing returns nothing\n  call CreateUnit( p, 'h000', 0, 0, 0 )\nendfunction\n",
-    // The trigger folders as the fake workspace stands them (lib/testhelpers/triggers.ts).
-    [`${root}/map/triggers/triggers.json`]: JSON.stringify({ ...wtg, texts: ["", "set u = CreateUnit( p, 'h000', 0, 0, 0 )"] }),
-    [`${root}/map/war3mapUnits.doo.json`]: JSON.stringify({ units: [{ id: "h000" }, { id: "hfoo" }, { id: "h000" }] }),
-    [`${root}/map/war3map.doo.json`]: null,
   });
+  // The search over sources as the Object Manager gathers them: a script, a GUI trigger, another object, placed units.
+  const asked: unknown[] = [];
+  const sources: UsageSources = {
+    triggers: { reforged: true, version: 7, counts: [], unknown: 0, variables: [], items: [
+      { type: 8, name: "Spawn", description: "", isComment: 0, id: 1, enabled: true, isCustom: false, initiallyOff: false, runOnInit: false, parent: 0,
+        ecas: [{ kind: 2, name: "CreateNUnitsAtLoc", enabled: true, params: [{ type: 3, value: "h000" }], children: [] }] }] } as unknown as TriggerFile,
+    custom: null,
+    scripts: [{ path: "map/war3map.j", text: "function main takes nothing returns nothing\n  call CreateUnit( p, 'h000', 0, 0, 0 )\nendfunction\n", generated: false }],
+    kinds: [{ ext: "w3u", label: "Unit", objects: [{ id: "h001", base: "hbar", mods: [{ field: "uabi", value: "h000,Aloc" }] }] }],
+    units: [{ id: "h000", position: [0, 0, 0] }, { id: "hfoo" }, { id: "h000", position: [64, 0, 0] }], doodads: [], itemTables: undefined, nameOf: (id) => id,
+  };
+  p.hooks.usages = (subjects) => {
+    asked.push(subjects);
+    const s = (subjects as Subject[])[0];
+    return { results: [{ usages: findUsages(s, sources) }], unreadable: ["map/war3map.doo.json"] };
+  };
   const said = await p.call("delete_object", { kind: "units", id: "h000" }) as string;
-  assert.match(said, /^Removed h000\./);
-  assert.match(said, /war3map\.j \(line 2\)/);
-  assert.match(said, /the custom script of Setup/);
-  assert.match(said, /the trigger Spawn/);
-  assert.match(said, /the object h001 \(units\)/);
-  assert.match(said, /2 placed objects/);
+  assert.deepEqual(asked, [[{ kind: "object", id: "h000" }]]);
+  assert.match(said, /^Removed h000\. h000 is used 5 times in 4 places: /);
+  assert.match(said, /map\/war3map\.j:2/);
+  assert.match(said, /Trigger Spawn/);
+  assert.match(said, /Unit: h001 \(h001\)/);
+  assert.match(said, /Placed: h000 \(h000\) \(2 placed\)/);
+  assert.match(said, /those aren't changed, and now refer to nothing/);
   // There but unreadable: said, not taken for "nothing there".
-  assert.match(said, /Not checked.*war3map\.doo/);
+  assert.match(said, /Not checked.*war3map\.doo\.json/);
   // Control: an object nothing names.
-  p.files[`${root}/map/war3map.doo.json`] = JSON.stringify({ doodads: [] });
+  p.hooks.usages = () => ({ results: [{ usages: [] }], unreadable: [] });
   const quiet = await p.call("delete_object", { kind: "units", id: "h001" }) as string;
   assert.match(quiet, /Nothing in the project names it/);
-  assert.doesNotMatch(quiet, /still named/);
+  assert.doesNotMatch(quiet, /is used/);
+  // A search that fails is said, the delete stays done.
+  p.files[`${root}/map/war3map.w3u.json`] = objects([{ id: "h002", base: "hfoo", mods: [] }]);
+  p.hooks.usages = () => { throw new Error("no Object Manager"); };
+  assert.match(await p.call("delete_object", { kind: "units", id: "h002" }) as string, /^Removed h002\. What still names it couldn't be looked at \(no Object Manager\)/);
 });
 
 test("a project opened while an edit waited isn't edited with the old project's file", async () => {
@@ -243,19 +263,6 @@ test("a Skin file that is there but can't be read stops the tools instead of pas
   assert.equal(p.files[`${M}/map/war3mapSkin.w3u.json`], "{ broken");
 });
 
-test("script lines: rawcodes and FourCC strings, whole ids only", () => {
-  assert.deepEqual(scriptLines("a 'h000'\nFourCC(\"h000\")\n'h0001' h000\nx", "h000"), [1, 2]);
-  assert.equal(describeUses("h000", { objects: [], placed: 0, guiTriggers: [], customScripts: [], mapScript: [], unchecked: [] }), "");
-});
-
-test("uses of an object are found in objects only the Skin file has (Object Editor's view)", async () => {
-  const root = "/proj";
-  const files = (skin: boolean): Record<string, string | null> => ({
-    [`${root}/map/war3map.w3u.json`]: objects([{ id: "h000", base: "hfoo", mods: [] }]),
-    ...(skin ? { [`${root}/map/war3mapSkin.w3u.json`]: objects([{ id: "h002", base: "hbar", mods: [mod("uabi", "h000", "string")] }]) } : {}),
-  });
-  const said = await project(root, files(true)).call("delete_object", { kind: "units", id: "h000" }) as string;
-  assert.match(said, /the object h002 \(units\)/);
-  // Control: without the Skin file nothing names it.
-  assert.doesNotMatch(await project(root, files(false)).call("delete_object", { kind: "units", id: "h000" }) as string, /h002/);
+test("describeUses: nothing found and nothing unreadable says nothing", () => {
+  assert.equal(describeUses("h000", { usages: [], unreadable: [] }), "");
 });
