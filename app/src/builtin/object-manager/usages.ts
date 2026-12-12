@@ -215,6 +215,18 @@ export function registerUsages(w3: W3Api, gather: () => Promise<MapContents>): D
       const units = c.units as unknown as UsageSources["units"], doodads = c.doodads as unknown as UsageSources["doodads"];
       return (ids as string[]).filter((id) => placedUsages(units, doodads, id, c.nameOf).some((u) => u.label.startsWith("Placed:")) || triggerUsages(c.triggers, { kind: "object", id }).length > 0);
     }),
+    // Of the objects: which are placed on the map, and which a GUI trigger, custom script or script file names (the Tech Tree's orphan check and its "made by trigger" edges).
+    w3.commands.register("w3.usages.madeBy", async (ids: unknown) => {
+      if (!Array.isArray(ids) || ids.some((i) => typeof i !== "string")) throw new Error("w3.usages.madeBy takes a list of object ids.");
+      const { s } = await sources();
+      const placed: string[] = [], scripted: string[] = [];
+      for (const id of ids as string[]) {
+        const usages = findUsages({ kind: "object", id }, s);
+        if (usages.some((u) => u.category === "Placed objects" && u.label.startsWith("Placed:"))) placed.push(id);
+        if (usages.some((u) => u.category === "Triggers" || u.category === "Scripts")) scripted.push(id);
+      }
+      return { placed, scripted };
+    }),
     w3.commands.register("w3.usages.confirmDelete", confirmDelete),
     w3.commands.register("w3.usages.unusedImports", unusedImports),
     w3.commands.register("w3.usages.shown", () => (shown ? JSON.parse(JSON.stringify(shown)) : null)),

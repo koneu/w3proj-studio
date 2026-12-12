@@ -823,7 +823,7 @@ async function techTree(page, found) {
     if (!(node(rax)?.layer < node(unit)?.layer && node(up)?.layer < node(unit)?.layer)) fail(`layers: building ${node(rax)?.layer}, upgrade ${node(up)?.layer}, unit ${node(unit)?.layer}`);
     const overlap = g.nodes.some((a) => g.nodes.some((b) => a !== b && a.box.left < b.box.right - 1 && b.box.left < a.box.right - 1 && a.box.top < b.box.bottom - 1 && b.box.top < a.box.bottom - 1));
     if (overlap) fail("two nodes overlap");
-    if (g.legend.length !== 7) fail(`legend: ${lit(g.legend)}`);
+    if (g.legend.length !== 11) fail(`legend: ${lit(g.legend)}`);
     if (!g.findings.some((f) => f.startsWith("orphan") && f.includes(rax))) fail(`no orphan finding for the building nothing builds: ${lit(g.findings)}`);
     // The tree of one object: what it needs, transitively.
     await page.evaluate(`void w3.commands.execute("w3.techTree.show", { kind: "object", id: ${lit(unit)} })`);
@@ -834,6 +834,24 @@ async function techTree(page, found) {
     if (!(await soon(async () => { g = await graph(); return has(`Zzzz>${unit}:requires`) && g.findings.some((f) => f.startsWith("missing")); }, 20000))) fail(`a requirement naming nothing: ${lit(g)}`);
     await k.tool("set_object_fields", { kind: "units", id: unit, changes: [{ field: "ureq", value: "hbar" }] });
     if (!(await soon(async () => { g = await graph(); return has(`hbar>${unit}:requires`) && !has(`${up}>${unit}:requires`) && !g.findings.some((f) => f.startsWith("missing")); }, 20000))) fail(`after the requirement became hbar: ${lit(g.edges)}`);
+    // A requirement of the second tier (Requires1): an edge of its own, labelled with the tier.
+    const hero = await make("units", "Hpal", [{ field: "unam", value: "Tree Hero" }, { field: "urq1", value: up }]);
+    await page.evaluate(`void w3.commands.execute("w3.techTree.show", { kind: "custom" })`);
+    const notes = () => page.evaluate(`[...document.querySelectorAll(".tt-edge-level")].map((t) => t.dataset.for + "=" + t.textContent)`);
+    let seen = [];
+    if (!(await soon(async () => { g = await graph(); seen = await notes(); return has(`${up}>${hero}:requires`) && seen.includes(`${up}>${hero}=tier 2`); }, 30000))) fail(`no "tier 2" requirement of ${up} for ${hero}: ${lit(seen)} ${lit(g.edges)}`);
+    // A unit an ability summons is no orphan; another nothing makes still is. With abilities on, the ability's edge shows.
+    const summoned = await make("units", "hfoo", [{ field: "unam", value: "Tree Summoned" }]);
+    const lonely = await make("units", "hfoo", [{ field: "unam", value: "Tree Lonely" }]);
+    const spell = await make("abilities", "AHwe", [{ field: "anam", value: "Tree Summon" }]);
+    await k.tool("set_object_fields", { kind: "abilities", id: spell, changes: [{ field: "Hwe1", level: 1, value: summoned }] });
+    await page.evaluate(`void w3.commands.execute("w3.techTree.show", { kind: "custom" })`);
+    await page.evaluate(`document.querySelector("input.tt-abilities").click()`);
+    if (!(await soon(async () => { g = await graph(); return has(`${spell}>${summoned}:summons`); }, 30000))) fail(`no summons edge from ${spell} to ${summoned}: ${lit(g.edges)}`);
+    if (g.findings.some((f) => f.startsWith("orphan") && f.includes(summoned))) fail(`the summoned ${summoned} is called an orphan: ${lit(g.findings)}`);
+    if (!g.findings.some((f) => f.startsWith("orphan") && f.includes(lonely))) fail(`no orphan finding for ${lonely}: ${lit(g.findings)}`);
+    if (!g.legend.includes("summons") || !g.legend.includes("either")) fail(`legend lacks the new kinds: ${lit(g.legend)}`);
+    await page.evaluate(`document.querySelector("input.tt-abilities").click()`);
     // A double-click opens the unit in the Object Editor.
     await page.evaluate(`document.querySelector('.tt-node[data-id="${unit}"]').dispatchEvent(new MouseEvent("dblclick", { bubbles: true }))`);
     if (!(await soon(() => page.evaluate(`!!document.querySelector("input.obj-search") && (document.querySelector(".obj-detail")?.textContent ?? "").includes(${lit(unit)})`), 30000))) fail(`the double-click on ${unit} didn't show it in the Object Editor`);

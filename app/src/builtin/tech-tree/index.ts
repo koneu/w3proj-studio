@@ -22,7 +22,19 @@ const STYLE: Record<EdgeKind, { color: string; dash: string; width: number }> = 
   requires: { color: "#e06c75", dash: "10 4 2 4", width: 1.6 },
   sells: { color: "#d19a66", dash: "1 4", width: 2.4 },
   has: { color: "#8a8f98", dash: "5 3", width: 1.2 },
+  summons: { color: "#56b6c2", dash: "6 3", width: 1.8 },
+  morphs: { color: "#c678dd", dash: "3 3", width: 1.8 },
+  trigger: { color: "#98c379", dash: "8 3 2 3", width: 1.8 },
+  either: { color: "#e06c75", dash: "2 3", width: 1.2 },
 };
+
+/** The words an edge carries where the data says a tier or a level: "tier 2", "for level 2" (an upgrade's), "level 3" (needed of the other). */
+export function edgeNote(e: { kind: EdgeKind; level?: number; tier?: number }, toKind: string | undefined, fromKind: string | undefined): string {
+  const parts: string[] = [];
+  if (e.kind === "requires" && e.tier !== undefined) parts.push(toKind === "upgrade" ? `for level ${e.tier}` : `tier ${e.tier}`);
+  if (e.kind === "requires" && e.level !== undefined && (e.level > 1 || fromKind === "upgrade")) parts.push(`level ${e.level}`);
+  return parts.join(", ");
+}
 
 /** The Object Editor's kind of file for a node. */
 const EXT: Record<string, string> = { unit: "w3u", building: "w3u", hero: "w3u", upgrade: "w3q", item: "w3t", ability: "w3a" };
@@ -106,7 +118,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const searchBox = h("input.tt-search", { type: "search", placeholder: "Find a node", title: "Highlights the nodes whose name or id contains it; Enter goes to the first", oninput: (e: Event) => { query = (e.target as HTMLInputElement).value.trim().toLowerCase(); mark(); },
           onkeydown: (e: KeyboardEvent) => { if (keyOf(e) === "Enter") { const hit = hits()[0]; if (hit) { choose(hit.id); centre(hit); } } } });
         const toolbar = h("div.tt-toolbar", {}, h("h1", {}, "Tech Tree"), select, objectBox, h("label.tt-switch", {}, "Depth ", depthBox),
-          check("tt-abilities", "Abilities", "Show the abilities of units and heroes", (v) => { abilities = v; }),
+          check("tt-abilities", "Abilities", "Show the abilities of units and heroes, what they summon or turn units into, and what triggers make", (v) => { abilities = v; }),
           check("tt-items", "Items sold", "Show the items units sell", (v) => { items = v; }),
           h("button.tt-fit", { title: "Fit the whole graph in the view", onclick: () => fit() }, "Fit"), searchBox);
         const area = h("div.tt-area", {}, svg);
@@ -138,6 +150,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         };
         const open = (n: TechNode) => {
           const ext = EXT[n.kind];
+          if (n.kind === "any" || n.kind === "trigger") return;
           if (!ext) { void w3.window.showError(`${n.id} doesn't exist, so there is nothing to open.`); return; }
           void w3.commands.execute("w3.objectEditor.open", ext, n.id).catch(fail);
         };
@@ -151,10 +164,11 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             const food = n.foodUsed !== undefined || n.foodMade !== undefined ? `${n.foodUsed ? `uses ${n.foodUsed}` : ""}${n.foodUsed && n.foodMade ? ", " : ""}${n.foodMade ? `makes ${n.foodMade}` : ""}` : "";
             parts.push(
               h("div.tt-title", {}, n.name), h("div.muted.tt-id", {}, `${n.id} · ${n.kind}${n.custom ? " · custom" : n.changed ? " · changed" : ""}`),
+              n.members ? h("div.tt-fact.tt-members", {}, h("span.muted", {}, "Any of "), n.members.map((m) => graph?.nodes.find((x) => x.id === m)?.name ?? m).join(", ")) : null,
               fact("Gold", n.gold || undefined), fact("Lumber", n.lumber || undefined), fact("Build time", n.time || undefined),
               food ? h("div.tt-fact", {}, h("span.muted", {}, "Food "), food) : null,
-              h("div.tt-actions", {}, n.kind === "missing" ? null : h("button.tt-open", { onclick: () => open(n) }, "Open in Object Editor"),
-                n.kind !== "missing" && n.kind !== "item" && n.kind !== "ability" ? h("button.tt-focus", { title: "What it needs and what it enables", onclick: () => { scope = { kind: "object", id: n.id }; reload(true); } }, "Show its needs and enables") : null));
+              h("div.tt-actions", {}, n.kind === "missing" || n.kind === "any" || n.kind === "trigger" ? null : h("button.tt-open", { onclick: () => open(n) }, "Open in Object Editor"),
+                n.kind !== "missing" && n.kind !== "any" && n.kind !== "trigger" && n.kind !== "item" && n.kind !== "ability" ? h("button.tt-focus", { title: "What it needs and what it enables", onclick: () => { scope = { kind: "object", id: n.id }; reload(true); } }, "Show its needs and enables") : null));
           } else parts.push(h("div.muted", {}, "Click a node for its facts; double-click or Enter opens it in the Object Editor."));
           const findings = graph?.findings ?? [];
           parts.push(h("div.tt-head", {}, findings.length ? `Problems (${findings.length})` : "No problems found"));
@@ -187,6 +201,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           const byId = new Map(graph.nodes.map((n) => [n.id, n]));
           if (selected && !byId.has(selected)) selected = "";
           const edgeLayer = el("g", { class: "tt-edges" }), nodeLayer = el("g", { class: "tt-nodes" });
+          /** Edges of one pair (a requirement for each tier): their notes are stacked, not drawn over each other. */
+          const nth = new Map<string, number>();
           for (const e of graph.edges) {
             const a = byId.get(e.from), b = byId.get(e.to);
             if (!a || !b) continue;
@@ -198,11 +214,13 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
               : `M${x1},${y1} C${x1 + (x2 - x1) / 2},${y1} ${x1 + (x2 - x1) / 2},${y2} ${x2},${y2}`;
             const path = el("path", { d, class: `tt-edge tt-edge-${e.kind}`, "data-kind": e.kind, "data-from": e.from, "data-to": e.to, fill: "none", stroke: st.color, "stroke-width": st.width, "marker-end": `url(#tt-arrow-${e.kind})`, "stroke-linecap": "round" });
             if (st.dash) path.setAttribute("stroke-dasharray", st.dash);
-            path.append(el("title", {}, `${a.name} ${EDGE_LABELS[e.kind]} ${b.name}${e.level !== undefined ? ` (level ${e.level})` : ""}`));
+            const note = edgeNote(e, b.kind, a.kind);
+            path.append(el("title", {}, e.kind === "trigger" ? `${b.name} is made by a trigger or script` : `${a.name} ${EDGE_LABELS[e.kind]} ${b.name}${note ? ` (${note})` : ""}`));
             edgeLayer.append(path);
-            // The level or tier a requirement asks for, where the data says one.
-            if (e.kind === "requires" && e.level !== undefined && (e.level > 1 || a.kind === "upgrade")) {
-              edgeLayer.append(el("text", { x: (x1 + x2) / 2, y: (y1 + y2) / 2 - 4, class: "tt-edge-level", "text-anchor": "middle" }, `level ${e.level}`));
+            // The tier and level a requirement asks for, where the data says one.
+            if (note) {
+              edgeLayer.append(el("text", { x: (x1 + x2) / 2, y: (y1 + y2) / 2 - 4 - 11 * (nth.get(`${e.from}>${e.to}`) ?? 0), class: "tt-edge-level", "data-for": `${e.from}>${e.to}`, "text-anchor": "middle" }, note));
+              nth.set(`${e.from}>${e.to}`, (nth.get(`${e.from}>${e.to}`) ?? 0) + 1);
             }
           }
           for (const n of graph.nodes) {
@@ -265,15 +283,18 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             const svc = objects ?? (objects = await w3.services.get<ObjectsService>(OBJECTS_SERVICE));
             if (!current()) return;
             if (!subs.length) subs.push(svc.onDidEdit((kind) => { if (/^w3[uqta]$/.test(kind)) void load(); }));
-            const list = await loadTechObjects(w3, svc, { items, abilities });
+            const { objects: list, equivalents } = await loadTechObjects(w3, svc, { items, abilities });
             if (!current()) return;
             const custom = list.filter((o) => o.custom && (o.kind === "unit" || o.kind === "building" || o.kind === "hero")).map((o) => o.id);
-            let placed: Set<string> | undefined;
+            let placed: Set<string> | undefined, scripted: Set<string> | undefined;
             if (custom.length) {
-              try { placed = new Set(await w3.commands.execute<string[]>("w3.usages.placed", custom)); } catch { placed = undefined; }
+              try {
+                const made = await w3.commands.execute<{ placed: string[]; scripted: string[] }>("w3.usages.madeBy", custom);
+                placed = new Set([...made.placed, ...made.scripted]); scripted = new Set(made.scripted);
+              } catch { placed = undefined; }
               if (!current()) return;
             } else placed = new Set();
-            graph = buildTechGraph(list, { scope, depth, abilities, items, placed });
+            graph = buildTechGraph(list, { scope, depth, abilities, items, placed, scripted, equivalents });
             error = "";
           } catch (e) {
             if (!current()) return;
