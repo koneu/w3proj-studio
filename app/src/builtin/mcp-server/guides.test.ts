@@ -118,6 +118,8 @@ test("the terrain guide has the faux cliff section, the melee guide the style an
   for (const part of [/the terrace tool/, /paint by slope/, /the rim blocker helper/, /never block|doesn't block ground units/, /stays walkable at any steepness/, /256 to 384/]) assert.match(terrain, part);
   assert.match(melee, /skip the random layout idea/);
   assert.match(melee, /map_info's mirror centre/);
+  assert.match(melee, /mirrorCentre "playable"/);
+  assert.match(terrain, /mirrorCentre "playable"/);
   assert.ok(tools.has("map_info"));
   // The tools are named, and they exist.
   for (const name of ["make_terrace", "paint_slopes", "line_rim_blockers", "export_height_map", "import_height_map"]) { assert.ok(terrain.includes(name), name); assert.ok(tools.has(name), name); }
