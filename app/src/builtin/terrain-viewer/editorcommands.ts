@@ -14,8 +14,9 @@ import { askReplace, replaceTitle, type ReplaceRequest } from "./replace";
 import { ITEM_DROPS_DOC } from "./dropstab";
 import { DROP_OVERVIEW_DOC } from "./dropoverviewtab";
 import { projectTerrain } from "./editorshare";
-import { mapKey, type ReplayData } from "./replaydata";
-import { folderReport, mergedOrders } from "./replayfolder";
+import type { BackendCommand } from "../../extensions/backendcommands";
+import { mapMatch, mapNameMd5, REPLAY_EXTENSIONS, type ReplayData } from "./replaydata";
+import { folderReport, mapIdentity, mergedOrders } from "./replayfolder";
 import { loadRecordedTest, recordingsFolder } from "./recordedtest";
 import { recordingKey } from "../../lib/recording";
 import type { TerrainHost } from "./host";
@@ -23,6 +24,8 @@ import { recentCommits } from "./mapdiffsource";
 import { registerHeightMapCommands } from "./heightmapcmds";
 
 const GRIDS = ["none", "small", "medium", "large"];
+/** The file dialogs' filter for replays: the game's and the NetEase platform's. */
+const REPLAY_FILTER = { name: "Replays (.w3g, .nwg)", extensions: REPLAY_EXTENSIONS };
 /** What a View item's toggle answered, as what to tell the person: nothing when it was done (a state, or one of
  *  `states`), the reason when it wasn't (game view). */
 const why = (answer: boolean | string, states: readonly string[] = []): string | null =>
@@ -194,15 +197,19 @@ export function registerEditorCommands(w3: W3Api, host: TerrainHost): Disposable
     w3.commands.register("w3.terrain.replayOpen", async (given?: unknown) => {
       const project = w3.workspace.project();
       if (!project) throw new Error("Open or import a project first.");
-      const path = typeof given === "string" && given ? given : await w3.window.pickFile({ title: "Open a replay", filters: [{ name: "Replays (.w3g)", extensions: ["w3g"] }] });
+      const path = typeof given === "string" && given ? given : await w3.window.pickFile({ title: "Open a replay", filters: [REPLAY_FILTER] });
       if (!path) return false;
       const data = await w3.backend.invoke<ReplayData>("replay_read", { path });
       // Another project opened during the read or the question: the replay isn't shown in it.
       const same = () => w3.workspace.project()?.root === project.root;
       if (!same()) return false;
-      const theirs = mapKey(data.mapPath), ours = mapKey(project.default_output);
-      if (theirs && ours && theirs !== ours) {
-        const go = await w3.window.confirm(`This replay was recorded on ${data.mapPath.split(/[\\/]/).pop()}, and the open map is ${project.default_output.split(/[\\/]/).pop()}: its orders may not fit this map. Show them anyway?`, "Show", 60_000);
+      // This map's by its file name or a hash of a packed map file (a NetEase replay names the file by its MD5).
+      const { identity } = await mapIdentity((c, a) => w3.backend.invoke(c as BackendCommand, a), project.root, project.default_output);
+      if (!same()) return false;
+      if (!mapMatch(data, identity)) {
+        const md5 = mapNameMd5(data.mapPath);
+        const theirs = md5 ? `a map file whose MD5 is ${md5}, which no packed map of this project has` : data.mapPath.split(/[\\/]/).pop();
+        const go = await w3.window.confirm(`This replay was recorded on ${theirs}, and the open map is ${project.default_output.split(/[\\/]/).pop()}: its orders may not fit this map. Show them anyway?`, "Show", 60_000);
         if (!go || !same()) return false;
       }
       const view = await frontView(same);
@@ -215,13 +222,17 @@ export function registerEditorCommands(w3: W3Api, host: TerrainHost): Disposable
     // Replay: Open Folder… (palette): every replay in a folder that was played on the open map, as one heat map of all their
     // orders and, in the legend, the expansions taken and the starts' first buildings (replayfolder.ts; `w3proj replay
     // <folder>` prints the same). The others are skipped and counted. The legend says how far the reading is and has a
-    // Cancel; what was read until then is shown. `given`: the folder (scripts and tests), else the folder dialog.
+    // Cancel; what was read until then is shown. `given`: the folder (scripts and tests), or `{ folder, countMaps,
+    // anyMap }` (the legend's button that counts another map name's replays as this map's), else the folder dialog.
     // True when shown.
     w3.commands.register("w3.terrain.replayOpenFolder", async (given?: unknown) => {
       const project = w3.workspace.project();
       if (!project) throw new Error("Open or import a project first.");
       const same = () => w3.workspace.project()?.root === project.root;
-      const folder = typeof given === "string" && given ? given : await w3.window.pickFolder({ title: "Open a folder of replays" });
+      const asked = given && typeof given === "object" ? given as { folder?: unknown; countMaps?: unknown; anyMap?: unknown } : {};
+      const count = { countMaps: Array.isArray(asked.countMaps) ? asked.countMaps.filter((n): n is string => typeof n === "string") : [], anyMap: asked.anyMap === true };
+      const named = typeof given === "string" ? given : typeof asked.folder === "string" ? asked.folder : "";
+      const folder = named || await w3.window.pickFolder({ title: "Open a folder of replays" });
       if (!folder || !same()) return false;
       const view = await frontView(same);
       if (!view) return false;
@@ -230,7 +241,7 @@ export function registerEditorCommands(w3: W3Api, host: TerrainHost): Disposable
       if (no) throw new Error(no);
       let done;
       try {
-        done = await folderReport(w3, folder, { progress: (d, t) => view.progressReplayFolder(d, t), cancelled: () => stop });
+        done = await folderReport(w3, folder, { progress: (d, t) => view.progressReplayFolder(d, t), cancelled: () => stop, ...count });
       } finally {
         view.endReplayFolder();
       }
@@ -239,6 +250,43 @@ export function registerEditorCommands(w3: W3Api, host: TerrainHost): Disposable
       if (shown) throw new Error(shown);
       void w3.window.showInfo(done.report.summary);
       return true;
+    }),
+    // Replay: Convert… (palette): a copy of a replay with another map path in its settings (w3proj::replay::convert_file,
+    // as `w3proj replay convert`), e.g. a NetEase replay (.nwg, its map named by the file's MD5) for the game's own map
+    // folder. The path offered is `maps\<file name>` of the project's packed map when the replay names it by its hash,
+    // else the replay's own. The input is never written; an output that is there is replaced only after a yes.
+    // `given`: `{ input, mapPath, output, force }` (scripts and tests), else the dialogs. The result, or null when
+    // cancelled. Whether the game plays the file is not tested: the message says so.
+    w3.commands.register("w3.terrain.replayConvert", async (given?: unknown) => {
+      const g = given && typeof given === "object" ? given as { input?: unknown; mapPath?: unknown; output?: unknown; force?: unknown } : {};
+      const str = (v: unknown) => (typeof v === "string" && v ? v : "");
+      const input = str(g.input) || await w3.window.pickFile({ title: "Convert a replay", filters: [REPLAY_FILTER] });
+      if (!input) return null;
+      const data = await w3.backend.invoke<ReplayData>("replay_read", { path: input });
+      let offer = data.mapPath;
+      const project = w3.workspace.project();
+      if (project) {
+        const { hashed } = await mapIdentity((c, a) => w3.backend.invoke(c as BackendCommand, a), project.root, project.default_output);
+        const md5 = mapNameMd5(data.mapPath);
+        const hit = hashed.find((h) => (md5 && h.md5 === md5) || (data.mapSha1 && h.sha1 === data.mapSha1));
+        if (hit) offer = `maps\\${hit.path.split(/[\\/]/).pop()}`;
+      }
+      const mapPath = str(g.mapPath) || (await w3.window.inputBox({ prompt: `The map path to write (now ${data.mapPath}), as the game stores it`, value: offer }))?.trim();
+      if (!mapPath) return null;
+      let output = str(g.output);
+      let force = g.force === true;
+      if (!output) {
+        const stem = input.replace(/\.[^.\\/]*$/, "");
+        output = await w3.window.pickSaveFile({ title: "Write the converted replay", defaultPath: `${stem}-converted.w3g`, filters: [{ name: "Replays (.w3g)", extensions: ["w3g"] }] }) ?? "";
+        if (!output) return null;
+        if (!force && await w3.backend.invoke<boolean>("fs_exists", { path: output })) {
+          if (!await w3.window.confirm(`${output.split(/[\\/]/).pop()} is there already. Replace it?`, "Replace", 60_000)) return null;
+          force = true;
+        }
+      }
+      const done = await w3.backend.invoke<{ fromPath: string; mapPath: string; bytes: number }>("replay_convert", { input, output, mapPath, force });
+      void w3.window.showInfo(`Wrote ${output.split(/[\\/]/).pop()}: map path ${done.fromPath} → ${done.mapPath}. Our reader reads it whole; whether the game plays it is not tested.`);
+      return done;
     }),
     // Replay: Open Recorded Test… (palette): the newest recording Test Map's recorder (setting testMap.recordUnits)
     // wrote for this map in the game's CustomMapData, as unit paths and deaths on the Replay layer, with a replay opened

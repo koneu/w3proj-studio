@@ -2957,7 +2957,7 @@ async function mapDiff(page, found) {
  *  crates/w3proj/src/replay.rs reads (its `write` module makes the same in Rust): two players, Red#1 (player 1, colour 0)
  *  and Blue#2 (player 2, colour 1); `orders` are [timeMs, player, x, y] moves, each player's to one selection, or with
  *  a fifth entry (a unit code like "hbar") orders to build it there. */
-function madeUpReplay(mapPath, orders, lengthMs) {
+function madeUpReplay(mapPath, orders, lengthMs, sha1 = null) {
   const u16 = (v) => { const b = Buffer.alloc(2); b.writeUInt16LE(v); return b; };
   const u32 = (v) => { const b = Buffer.alloc(4); b.writeUInt32LE(v >>> 0); return b; };
   const f32 = (v) => { const b = Buffer.alloc(4); b.writeFloatLE(v); return b; };
@@ -2972,7 +2972,8 @@ function madeUpReplay(mapPath, orders, lengthMs) {
     }
     return Buffer.from(out);
   };
-  const settings = Buffer.concat([Buffer.from([2, 0x48, 6, 0, 0, 0x34, 0, 0x34, 0, 0x11, 0x22, 0x33, 0x44]), cstr(mapPath), cstr("Tester")]);
+  // The current game's settings end in an empty string and the map file's SHA-1 (`sha1`, a Buffer of 20).
+  const settings = Buffer.concat([Buffer.from([2, 0x48, 6, 0, 0, 0x34, 0, 0x34, 0, 0x11, 0x22, 0x33, 0x44]), cstr(mapPath), cstr("Tester"), ...(sha1 ? [Buffer.from([0]), sha1] : [])]);
   const start = Buffer.from([2, 1, 100, 2, 0, 0, 0, 1, 1, 100, 2, 100, 2, 0, 1, 1, 2, 1, 100, 1, 2, 3, 4, 0, 2]);
   const parts = [Buffer.from([0x10, 1, 0, 0]), Buffer.from([0x00, 1]), cstr("Red#1"), Buffer.from([0]), cstr("Test Game"), Buffer.from([0]),
     encode(settings), Buffer.from([0]), u32(2), u32(0x00412001), u32(0), Buffer.from([0x16, 2]), cstr("Blue#2"), Buffer.from([0]), u32(0),
@@ -3075,13 +3076,18 @@ async function replayLayer(page, found) {
  *  itself, of three made-up replays of this map, one of another map and one that isn't a replay, beside a map with two
  *  starts, their own mines and two expansion mines. The legend says three read and two skipped, the expansion mine two
  *  replays took has its count and median, the starts' first buildings are named, the heat map is on, and a click on the
- *  expansion's row puts the camera on the mine. An empty folder answers plainly. A read of many files slowed down is
- *  cancelled from the legend's button as a person would, and what was read is shown. The map is saved, the editors
- *  closed and the stubs restored at the end. */
+ *  expansion's row puts the camera on the mine. Beside them a made-up packed map at the test copy: a .nwg naming it by
+ *  its MD5 and a .w3g of another name holding its SHA-1 count by hash; a .nwg of another MD5 is a group of its own whose
+ *  legend button reads the folder again counting it. Replay: Convert… on the .nwg offers maps\<the map's name>, the
+ *  copy reads with it, and a second run onto it is refused. An empty folder answers plainly. A read of many files
+ *  slowed down is cancelled from the legend's button as a person would, and what was read is shown. The map is saved,
+ *  the editors closed, the test copy and the stubs restored at the end. */
 async function replayFolder(page, found) {
   const fail = (what) => found.push(`replay folder: ${what}`);
   const k = await heightKit(page, "ReplayFolder");
   await page.evaluate(`window.__realInvoke = w3.backend.invoke`);
+  // The test copy the check writes, and what was there before (restored at the end).
+  let copyPath = null, copyBefore = null;
   try {
     const state = async () => (await page.evaluate(`(async () => (await w3.services.get("w3.terrain")).editors.get(w3.editors.activePath())?.viewCommands?.state() ?? null)()`));
     await until("the terrain view", async () => (await state()) !== null, 20000);
@@ -3106,6 +3112,21 @@ async function replayFolder(page, found) {
     writeFileSync(join(folder, "c.w3g"), madeUpReplay(ours, [[20000, 1, sx, sy + 300, "hbar"]], 60000));
     writeFileSync(join(folder, "other.w3g"), madeUpReplay("Maps/Other/SomewhereElse.w3x", [[1000, 1, sx, sy, "htow"]], 60000));
     writeFileSync(join(folder, "junk.w3g"), "not a replay");
+    // A made-up packed map at Test Map's test copy (build/test/<the output's name>): a NetEase replay (.nwg) naming it by
+    // its MD5 and a .w3g of another file name holding its SHA-1 are this map's; a .nwg of another MD5 is skipped, in a
+    // group of its own that the legend's button counts. Their orders are moves, so the numbers below stay the same.
+    const copy = join(k.root, "build", "test", mapFile);
+    copyBefore = existsSync(copy) ? readFileSync(copy) : null;
+    copyPath = copy;
+    const packed = Buffer.from(`a made-up packed map for the replay check ${Date.now()}`);
+    mkdirSync(join(k.root, "build", "test"), { recursive: true });
+    writeFileSync(copy, packed);
+    const md5 = createHash("md5").update(packed).digest("hex"), sha1 = createHash("sha1").update(packed).digest();
+    const moves = [[4000, 1, sx, sy, null]];
+    writeFileSync(join(folder, "d.nwg"), madeUpReplay(`Maps/dz/rpg/${md5.toUpperCase()}.w3x`, moves, 60000));
+    writeFileSync(join(folder, "e.w3g"), madeUpReplay("maps\\Download\\Renamed.w3x", moves, 60000, sha1));
+    const stranger = "b".repeat(32);
+    writeFileSync(join(folder, "f.nwg"), madeUpReplay(`Maps/dz/rpg/${stranger.toUpperCase()}.w3x`, moves, 60000));
     const open = (path) => page.evaluate(`w3.commands.execute("w3.terrain.replayOpenFolder", ${lit(path)}).then((v) => v, (e) => "error: " + String(e))`);
     const shown = await open(folder);
     if (shown !== true) return fail(`Replay: Open Folder… answered ${lit(shown)}`);
@@ -3114,15 +3135,17 @@ async function replayFolder(page, found) {
       .catch(() => fail(`after opening: ${lit(s?.replay)}`));
     const f = s?.replay.folder;
     if (!f) return fail("no folder in the layer's state");
-    if (f.replays !== 3 || f.skipped !== 2 || !/^3 replays of .* read, 2 skipped: 1 of another map, 1 unreadable\.$/.test(f.summary)) fail(`the summary: ${lit(f)}`);
+    if (f.replays !== 5 || f.byHash !== 2 || f.skipped !== 3 || !/^5 replays of .* read \(2 by the map file's hash\), 3 skipped: 2 of another map, 1 unreadable\.$/.test(f.summary)) fail(`the summary: ${lit(f)}`);
+    if (lit(f.otherMaps) !== lit([{ name: stranger, count: 1 }, { name: "somewhereelse", count: 1 }])) fail(`the other maps' groups: ${lit(f.otherMaps)}`);
     if (!s.replay.heat) fail("the heat map isn't on");
     const mine = f.expansions.find((e) => e.taken === 2);
     if (f.expansions.length !== 2 || !mine || mine.medianText !== "0:40" || f.expansions.some((e) => e.taken === 0) === false) fail(`the expansions: ${lit(f.expansions)} (two mines, one taken in 2 replays with median 0:40, one never)`);
     const one = f.starts[0]?.openings ?? [];
     if (one[0]?.name !== "Barracks" || one[0]?.medianText !== "0:12" || one.length !== 1) fail(`start 1 first buildings: ${lit(f.starts)}, the starts are ${lit(k.units().filter((u) => u.id === "sloc").map((u) => [u.player, u.position]))}`);
     if (f.starts[1]?.openings?.[0]?.name !== "Farm") fail(`start 2's first building: ${lit(f.starts[1])}, the starts are ${lit(k.units().filter((u) => u.id === "sloc").map((u) => [u.player, u.position]))}`);
-    const legend = await page.evaluate(`(() => { const l = document.querySelector(".replay-legend"); return l && !l.hidden ? { text: l.textContent, rows: [...l.querySelectorAll(".replay-expansion")].map((r) => r.textContent), reading: !l.querySelector(".replay-reading").hidden } : null; })()`);
-    if (!legend || legend.rows.length !== 2 || !legend.rows.some((r) => r.includes("2 of 3, median 0:40")) || !legend.text.includes("Orders given, not unit positions") || legend.reading) fail(`the legend: ${lit(legend)}`);
+    const legend = await page.evaluate(`(() => { const l = document.querySelector(".replay-legend"); return l && !l.hidden ? { text: l.textContent, rows: [...l.querySelectorAll(".replay-expansion")].map((r) => r.textContent), groups: [...l.querySelectorAll(".replay-other-map")].map((r) => r.textContent), reading: !l.querySelector(".replay-reading").hidden } : null; })()`);
+    if (!legend || legend.rows.length !== 2 || !legend.rows.some((r) => r.includes("2 of 5, median 0:40")) || !legend.text.includes("Orders given, not unit positions") || legend.reading) fail(`the legend: ${lit(legend)}`);
+    if (lit(legend?.groups) !== lit([`${stranger}Count this replay as this map`, "somewhereelseCount this replay as this map"])) fail(`the legend's groups: ${lit(legend?.groups)}`);
     // A click on the expansion's row shows it on the terrain.
     const at = [sx + 1000, sy + 1800];
     const index = f.expansions.indexOf(mine) + 1;
@@ -3134,6 +3157,28 @@ async function replayFolder(page, found) {
     let now;
     await until("the camera at the mine", async () => (now = await target()) !== null && Math.hypot(now[0] - at[0], now[1] - at[1]) < 64, 20000)
       .catch(() => fail(`a click on the expansion's row left the camera at ${lit(now)}, the mine is at ${lit(at)}`));
+
+    // The stranger .nwg's group counted as this map from its button, as a person clicks it: the folder is read again.
+    await page.evaluate(`document.querySelector('.replay-other-map[data-map-name="${stranger}"]').click()`);
+    await until("the group counted", async () => (s = await state()).replay.folder?.replays === 6 && s.replay.reading === null, 20000)
+      .catch(() => fail(`after the group's button: ${lit(s?.replay.folder)}`));
+    const g = s?.replay.folder;
+    if (g && (g.byRequest !== 1 || g.byHash !== 2 || g.skipped !== 2 || lit(g.otherMaps) !== lit([{ name: "somewhereelse", count: 1 }]) || !/^6 replays of .* read \(2 by the map file's hash, 1 counted as this map on request\), 2 skipped/.test(g.summary))) fail(`after the group's button: ${lit(g)}`);
+
+    // Replay: Convert… on the .nwg of this map's hash: the path offered is maps\<the packed map's name>, the written
+    // replay reads with it; a second run onto the same file is refused (no yes to replace it was given).
+    const converted = join(k.root, "replays-converted", "d.w3g");
+    rmSync(join(k.root, "replays-converted"), { recursive: true, force: true });
+    mkdirSync(join(k.root, "replays-converted"), { recursive: true });
+    await page.evaluate(`(() => { window.__realInputBox = w3.window.inputBox; window.__offered = null; w3.window.inputBox = async (o) => { window.__offered = o?.value ?? null; return o?.value; }; })()`);
+    const convert = () => page.evaluate(`w3.commands.execute("w3.terrain.replayConvert", ${lit({ input: join(folder, "d.nwg"), output: converted })}).then((v) => v, (e) => "error: " + String(e))`);
+    const done = await convert();
+    const offered = await page.evaluate(`window.__offered`);
+    if (offered !== `maps\\${mapFile}` || done?.mapPath !== offered) fail(`Replay: Convert… offered ${lit(offered)}, answered ${lit(done)}`);
+    const back = await page.evaluate(`window.__realInvoke.call(w3.backend, "replay_read", { path: ${lit(converted)} }).then((r) => [r.mapPath, r.orders.length, r.coverage.unparsedBytes], (e) => "error: " + String(e))`);
+    if (lit(back) !== lit([`maps\\${mapFile}`, 1, 0])) fail(`the converted replay reads as ${lit(back)}`);
+    const again = await convert();
+    if (!/there already/.test(String(again))) fail(`converting onto the written file again answered ${lit(again)}`);
 
     // An empty folder answers plainly.
     const empty = join(k.root, "no-replays");
@@ -3157,6 +3202,8 @@ async function replayFolder(page, found) {
     if (cut !== true || !part || part.replays < 1 || part.replays >= 20 || !/stopped early/.test(part.summary)) fail(`a cancelled read answered ${lit(cut)}, shows ${lit(part)}`);
   } catch (e) { fail(e.message); } finally {
     await page.evaluate(`(() => { if (window.__realInvoke) w3.backend.invoke = window.__realInvoke; window.__realInvoke = undefined; })()`).catch(() => {});
+    await page.evaluate(`(() => { if (window.__realInputBox) w3.window.inputBox = window.__realInputBox; window.__realInputBox = undefined; })()`).catch(() => {});
+    if (copyPath) { if (copyBefore) writeFileSync(copyPath, copyBefore); else rmSync(copyPath, { force: true }); }
     await k.save().catch(() => {});
     await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
     await restoreWindow(page);

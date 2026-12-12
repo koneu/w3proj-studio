@@ -7,9 +7,9 @@
 
 import type { W3Api } from "../../extensions/api";
 import type { BackendCommand } from "../../extensions/backendcommands";
-import { joinPath } from "../../lib/paths";
+import { joinPath, testCopyPath } from "../../lib/paths";
 import { loadPlacedFile } from "./placement";
-import { clock, mapKey, type ReplayData, type ReplayOrder } from "./replaydata";
+import { clock, mapKey, mapMatch, type MapIdentity, type MapMatch, type ReplayData, type ReplayOrder } from "./replaydata";
 import { MAIN_RANGE } from "./fairness";
 
 /** A town hall's order counts as taking a mine when its point lies within this (world units) of the mine. A town hall
@@ -33,9 +33,13 @@ export const BUILDING_NAMES: Readonly<Record<string, string>> = {
 };
 
 export type SkipKind = "other map" | "unreadable" | "older version";
-export interface Skipped { file: string; kind: SkipKind; message: string }
+/** A file not counted; one of another map has the map's name (mapKey of its path: what the groups go by). */
+export interface Skipped { file: string; kind: SkipKind; message: string; map?: string }
+/** How a replay was counted as of the map: as mapMatch tells, or "counted" (its map name's group, or every replay, on
+ *  the person's word). */
+export type CountedBy = Exclude<MapMatch, null> | "counted";
 /** A replay of the map, as far as the report needs it. */
-export interface FolderReplay { file: string; data: ReplayData }
+export interface FolderReplay { file: string; data: ReplayData; by?: CountedBy }
 
 export interface FolderRead {
   /** Files in the folder. */
@@ -46,25 +50,32 @@ export interface FolderRead {
   cancelled: boolean;
 }
 
+/** What the person asked to count beyond the map's own replays: the replays of these map names (as the report names
+ *  them, compared as mapKey does), or every replay that reads. */
+export interface CountOptions { countMaps?: string[]; anyMap?: boolean }
+
 type Invoke = (cmd: string, args: Record<string, unknown>) => Promise<unknown>;
 
 /**
- * Every replay of `folder` that was played on the map `map` (a map's name or path: compared as mapKey does), the others
- * skipped with the reason. `progress` is called after each file; `cancelled` is asked before each. Throws when the
- * folder can't be listed. A replay of no map name at all is taken as of this map (the way Replay: Open… asks).
+ * Every replay of `folder` that was played on the map `map` (its name, compared as mapKey does, and the hashes of its
+ * packed map files: mapMatch), and those `countMaps` / `anyMap` count; the others skipped with the reason. `progress`
+ * is called after each file; `cancelled` is asked before each. Throws when the folder can't be listed. A replay of no
+ * map name at all is taken as of this map (the way Replay: Open… asks).
  */
-export async function readFolder(invoke: Invoke, folder: string, map: string, opts: { progress?: (done: number, total: number) => void; cancelled?: () => boolean } = {}): Promise<FolderRead> {
+export async function readFolder(invoke: Invoke, folder: string, map: MapIdentity | string, opts: { progress?: (done: number, total: number) => void; cancelled?: () => boolean } & CountOptions = {}): Promise<FolderRead> {
   const names = (await invoke("replay_folder_list", { folder })) as string[];
   const out: FolderRead = { total: names.length, replays: [], skipped: [], cancelled: false };
-  const ours = mapKey(map);
+  const ours = mapKey(typeof map === "string" ? map : map.name);
+  const counted = new Set((opts.countMaps ?? []).map(mapKey).filter(Boolean));
   for (let i = 0; i < names.length; i++) {
     if (opts.cancelled?.()) { out.cancelled = true; break; }
     const file = names[i];
     const got = (await invoke("replay_folder_read", { path: joinPath(folder, file) })) as { replay?: ReplayData; skipped?: { kind: string; message: string } };
     if (got.replay) {
       const theirs = mapKey(got.replay.mapPath);
-      if (theirs && ours && theirs !== ours) out.skipped.push({ file, kind: "other map", message: `played on ${theirs}, not ${ours}` });
-      else out.replays.push({ file, data: got.replay });
+      const by: CountedBy | null = mapMatch(got.replay, map) ?? (opts.anyMap || counted.has(theirs) ? "counted" : null);
+      if (by) out.replays.push({ file, data: got.replay, by });
+      else out.skipped.push({ file, kind: "other map", message: `played on ${theirs}, not ${ours}`, map: theirs });
     } else {
       out.skipped.push({ file, kind: got.skipped?.kind === "older" ? "older version" : "unreadable", message: got.skipped?.message ?? "not read" });
     }
@@ -79,9 +90,25 @@ export interface FolderMap { starts: { x: number; y: number; player: number }[];
 export interface Expansion { index: number; x: number; y: number; gold: number; taken: number; medianMs: number | null; medianText: string }
 export interface Opening { rank: number; unit: string; name: string; count: number; medianMs: number; medianText: string }
 export interface StartOpenings { index: number; player: number; x: number; y: number; replays: number; openings: Opening[] }
+/** A map file of the project hashed (replay_map_hashes): its hashes, or that it isn't there, or why it can't be read. */
+export interface HashedFile { path: string; md5?: string; sha1?: string; missing?: boolean; error?: string }
+/** The replays of one other map, by its name as the report prints it (mapKey): what the legend's button and
+ *  `--map-name` count as this map. */
+export interface OtherMap { name: string; count: number }
+
 export interface FolderReport {
   /** Replays of the map that went in. */
   replays: number;
+  /** Of those, recognised by a hash of a packed map file (not its name), and counted on the person's word. */
+  byHash: number;
+  byRequest: number;
+  /** The map names counted on the person's word, and whether every replay was. */
+  counted: string[];
+  anyMap: boolean;
+  /** The replays skipped as of another map, grouped by its name (most first, then by name). */
+  otherMaps: OtherMap[];
+  /** The project's map files whose hashes were compared (none when hashing wasn't asked). */
+  hashed: HashedFile[];
   /** Files in the folder. */
   files: number;
   skipped: Skipped[];
@@ -106,14 +133,23 @@ export function median(xs: number[]): number | null {
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
-/** The legend's and the CLI's first line: what went in and what was skipped, with the reasons. */
-export function summaryText(read: Pick<FolderRead, "total" | "cancelled">, replays: number, skippedCount: Record<SkipKind, number>, map: string): string {
-  if (!read.total) return "The folder holds no replay (.w3g file).";
+/** The legend's and the CLI's first line: what went in (how many by a hash of the map file or on the person's word)
+ *  and what was skipped, with the reasons. */
+export function summaryText(read: Pick<FolderRead, "total" | "cancelled">, replays: number, skippedCount: Record<SkipKind, number>, map: string, how: { byHash?: number; byRequest?: number } = {}): string {
+  if (!read.total) return "The folder holds no replay (.w3g or .nwg file).";
   const skipped = skippedCount["other map"] + skippedCount.unreadable + skippedCount["older version"];
   const why = [skippedCount["other map"] ? `${skippedCount["other map"]} of another map` : "", skippedCount.unreadable ? `${skippedCount.unreadable} unreadable` : "", skippedCount["older version"] ? `${skippedCount["older version"]} of an older version` : ""].filter(Boolean);
   if (!replays) return `None of the ${plural(read.total, "replay")} was played on ${mapKey(map) || "this map"}${skipped ? ` (${why.join(", ")})` : ""}.`;
+  const by = [how.byHash ? `${how.byHash} by the map file's hash` : "", how.byRequest ? `${how.byRequest} counted as this map on request` : ""].filter(Boolean);
   const cut = read.cancelled ? ` (stopped early: ${replays + skipped} of ${read.total} files read)` : "";
-  return `${plural(replays, "replay")} of ${mapKey(map) || "this map"} read${skipped ? `, ${skipped} skipped: ${why.join(", ")}` : ""}${cut}.`;
+  return `${plural(replays, "replay")} of ${mapKey(map) || "this map"} read${by.length ? ` (${by.join(", ")})` : ""}${skipped ? `, ${skipped} skipped: ${why.join(", ")}` : ""}${cut}.`;
+}
+
+/** The replays skipped as of another map, grouped by the map's name: the most first, then by name. */
+export function otherMaps(skipped: Skipped[]): OtherMap[] {
+  const n = new Map<string, number>();
+  for (const s of skipped) if (s.kind === "other map" && s.map) n.set(s.map, (n.get(s.map) ?? 0) + 1);
+  return [...n].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
 }
 
 /** The builds of the replay's players: orders to place a building, with the slot of the player who gave it. */
@@ -130,7 +166,7 @@ function builds(r: ReplayData): { o: ReplayOrder; slot: number }[] {
  * replay is the one whose slot is the start's player number (a map whose slots are in another order than its players
  * is read wrongly: the report says so in its notes).
  */
-export function foldReplays(read: FolderRead, map: FolderMap, mapName: string, o: { radius?: number; openingCount?: number; townHalls?: readonly string[] } = {}): FolderReport {
+export function foldReplays(read: FolderRead, map: FolderMap, mapName: string, o: { radius?: number; openingCount?: number; townHalls?: readonly string[]; hashed?: HashedFile[] } & CountOptions = {}): FolderReport {
   const radius = o.radius ?? EXPANSION_RADIUS, openingCount = o.openingCount ?? OPENING_COUNT, halls = new Set(o.townHalls ?? TOWN_HALLS);
   const skippedCount: Record<SkipKind, number> = { "other map": 0, unreadable: 0, "older version": 0 };
   for (const s of read.skipped) skippedCount[s.kind]++;
@@ -177,7 +213,26 @@ export function foldReplays(read: FolderRead, map: FolderMap, mapName: string, o
   if (!map.starts.length) notes.push("This map has no start locations: every gold mine counts as an expansion and no opening is listed.");
   if (!map.mines.length) notes.push("This map has no gold mines.");
   else if (!expansionMines.length) notes.push("Every gold mine of this map is a start's own: there is no expansion to time.");
-  return { replays: read.replays.length, files: read.total, skipped: read.skipped, skippedCount, cancelled: read.cancelled, radius, openingCount, townHalls: [...halls], expansions, starts, notes, summary: summaryText(read, read.replays.length, skippedCount, mapName) };
+  const hashed = o.hashed ?? [];
+  for (const h of hashed) if (h.error) notes.push(`The map file ${h.path} is there but couldn't be hashed (${h.error}): replays that name it by its hash aren't recognised.`);
+  const others = otherMaps(read.skipped);
+  if (others.length) notes.push("Replays of another map name (a NetEase replay names the map file by its MD5) are counted when a packed map of this project (its release output or test copy) is the very file they were played on; otherwise a group can be counted as this map by hand.");
+  const byHash = read.replays.filter((r) => r.by === "md5" || r.by === "sha1").length, byRequest = read.replays.filter((r) => r.by === "counted").length;
+  return {
+    replays: read.replays.length, byHash, byRequest, counted: [...new Set((o.countMaps ?? []).map(mapKey).filter(Boolean))], anyMap: !!o.anyMap, otherMaps: others, hashed,
+    files: read.total, skipped: read.skipped, skippedCount, cancelled: read.cancelled, radius, openingCount, townHalls: [...halls], expansions, starts, notes,
+    summary: summaryText(read, read.replays.length, skippedCount, mapName, { byHash, byRequest }),
+  };
+}
+
+/** The open project's map as replays are matched to it: its name and the hashes of its packed map files that are there
+ *  (the release output and Test Map's test copy; the project records no map it was imported from). A file not there
+ *  is passed over; one there but unreadable is in `hashed` with its error (the report says it). */
+export async function mapIdentity(invoke: Invoke, root: string, defaultOutput: string): Promise<{ identity: MapIdentity; hashed: HashedFile[] }> {
+  const paths = [defaultOutput, testCopyPath(root, defaultOutput)];
+  const hashed = (await invoke("replay_map_hashes", { paths })) as HashedFile[];
+  const there = hashed.filter((h) => h.md5 && h.sha1);
+  return { identity: { name: defaultOutput, md5: there.map((h) => h.md5!), sha1: there.map((h) => h.sha1!) }, hashed };
 }
 
 /** All orders of the read replays as one replay for the heat map (players by slot are kept apart only by the id 0). */
@@ -203,11 +258,14 @@ export async function mapFactsOf(w3: W3Api): Promise<FolderMap> {
 
 /** Reads `folder` for the open project's map and works the report out: what "Replay: Open Folder…" and `w3proj replay
  *  <folder>` both show. The project at the start is the one it is about: a switch meanwhile throws. */
-export async function folderReport(w3: W3Api, folder: string, opts: { progress?: (done: number, total: number) => void; cancelled?: () => boolean } = {}): Promise<{ read: FolderRead; report: FolderReport }> {
+export async function folderReport(w3: W3Api, folder: string, opts: { progress?: (done: number, total: number) => void; cancelled?: () => boolean } & CountOptions = {}): Promise<{ read: FolderRead; report: FolderReport }> {
   const project = w3.workspace.project();
   if (!project) throw new Error("Open or import a project first.");
   const same = () => w3.workspace.project()?.root === project.root;
-  const [facts, read] = await Promise.all([mapFactsOf(w3), readFolder((c, a) => w3.backend.invoke(c as BackendCommand, a), folder, project.default_output, opts)]);
+  const invoke: Invoke = (c, a) => w3.backend.invoke(c as BackendCommand, a);
+  const { identity, hashed } = await mapIdentity(invoke, project.root, project.default_output);
   if (!same()) throw new Error("The project changed meanwhile; the replays were not counted.");
-  return { read, report: foldReplays(read, facts, project.default_output) };
+  const [facts, read] = await Promise.all([mapFactsOf(w3), readFolder(invoke, folder, identity, opts)]);
+  if (!same()) throw new Error("The project changed meanwhile; the replays were not counted.");
+  return { read, report: foldReplays(read, facts, project.default_output, { hashed, countMaps: opts.countMaps, anyMap: opts.anyMap }) };
 }

@@ -6,12 +6,15 @@
 //! - a decompression bomb (a block that inflates past its stated size, a size past the cap, more blocks than the data
 //!   size needs): refused without inflating it;
 //! - seeded damage of the data inside valid blocks (checksums made again, so the damage reaches the records): never a
-//!   panic, and what is read stays within the data (`W3PROJ_ROBUSTNESS_ROUNDS` rounds, default 200).
+//!   panic, and what is read stays within the data (`W3PROJ_ROBUSTNESS_ROUNDS` rounds, default 200);
+//! - the conversion (`set_map_path`) on the same: cut files, settings cut off, fields past the data, a map path longer
+//!   than a block, seeded damage of the lead-in: refused or written, never a panic, its output read exactly when its
+//!   input is.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-use w3proj::replay::write::{block, deflate_flushed, game_start, header_for, point_order, replay, sample, time_slot, Slot};
-use w3proj::replay::{parse, ReplayError, CHECKED_VERSION};
+use w3proj::replay::write::{block, deflate_flushed, encode_settings, game_start, header_for, point_order, replay, sample, time_slot, Slot};
+use w3proj::replay::{parse, set_map_path, ReplayError, CHECKED_VERSION, MAX_MAP_PATH};
 
 const MAP: &str = "Maps/Test/WorldEditTestMap.w3x";
 
@@ -243,6 +246,119 @@ fn damaged_records_inside_valid_blocks_never_panic() {
     }
     eprintln!("{rounds} damaged replays: {accepted} read, {refused_n} refused");
     assert!(rounds < 20 || accepted > 0, "damage that leaves the game start alone still reads");
+}
+
+/// `set_map_path` reads the same hostile bytes as `parse`, and writes: it never panics, refuses what `parse` refuses
+/// before the settings, and what it writes reads exactly when its input does.
+fn converts_like_it_reads(b: &[u8], what: &str) -> Option<Vec<u8>> {
+    let r = catch_unwind(AssertUnwindSafe(|| set_map_path(b, "maps\\x.w3x")));
+    match r {
+        Err(_) => panic!("{what}: set_map_path panicked"),
+        Ok(Err(_)) => None,
+        Ok(Ok(out)) => {
+            assert_eq!(parse(&out).is_ok(), parse(b).is_ok(), "{what}: the output reads exactly when the input does");
+            Some(out)
+        }
+    }
+}
+
+#[test]
+fn converting_a_cut_replay_is_refused_at_every_byte() {
+    let b = sample(MAP);
+    // Control: whole, it converts.
+    assert_eq!(parse(&converts_like_it_reads(&b, "whole").unwrap()).unwrap().map_path, "maps\\x.w3x");
+    for cut in 0..b.len() {
+        assert!(converts_like_it_reads(&b[..cut], &format!("cut at {cut}")).is_none(), "cut at {cut} converted");
+    }
+}
+
+/// Data whose start is made by hand: the host record and the game's name, then `rest` (the encoded settings and on).
+fn lead(extra: u8, rest: &[u8]) -> Vec<u8> {
+    let mut d = vec![0x10, 1, 0, 0, 0x00, 1, b'A', 0, extra];
+    d.extend(std::iter::repeat_n(0, extra.min(2) as usize));
+    d.extend_from_slice(b"G\0\0");
+    d.extend_from_slice(rest);
+    d
+}
+
+#[test]
+fn settings_cut_off_or_fields_past_the_data_are_refused() {
+    let path_and_on = |settings: &[u8]| {
+        let mut r = encode_settings(settings);
+        r.push(0);
+        r
+    };
+    let head = [2u8, 0x48, 6, 0, 0, 0x34, 0, 0x34, 0, 0xff, 0xff, 0xff, 0xff];
+    let mut good = head.to_vec();
+    good.extend_from_slice(b"Maps/x.w3x\0Tester\0");
+    // Control: a whole lead-in converts (the rest of the replay missing: refused by parse after it, so not read).
+    converts_like_it_reads(&replay(CHECKED_VERSION, 7003, 1, &lead(0, &path_and_on(&good))), "control").expect("the control converts");
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        ("settings shorter than their head", lead(0, &path_and_on(&head[..10]))),
+        ("a map path with no end", lead(0, &path_and_on(&[&head[..], b"Maps/x.w3x"].concat()))),
+        ("settings with no end", lead(0, &encode_settings(&good))),
+        ("the host's extra bytes past the data", lead(200, &[])),
+        ("no game name's end", vec![0x10, 1, 0, 0, 0x00, 1, b'A', 0, 0, b'G']),
+        ("not the host's record first", vec![0x10, 1, 0, 0, 0x16, 1, b'A', 0, 0]),
+    ];
+    for (what, data) in cases {
+        let b = replay(CHECKED_VERSION, 7003, 1, &data);
+        let e = catch_unwind(AssertUnwindSafe(|| set_map_path(&b, "maps\\x.w3x"))).unwrap_or_else(|_| panic!("{what}: panicked"));
+        assert!(matches!(e, Err(ReplayError::Format(_))), "{what}: {:?}", e.map(|v| v.len()));
+    }
+}
+
+#[test]
+fn a_map_path_longer_than_a_block_converts_both_ways() {
+    // The game's name long enough that the settings start in one block and end in the next, around a path longer
+    // than a block.
+    let mut d = game_start(&format!("Maps/{}.w3x", "p".repeat(9000)), &[Slot { id: 1, name: "A", team: 0, color: 0, race: 1, computer: false }]);
+    let at = d.windows(10).position(|w| w == b"Test Game\0").unwrap();
+    d.splice(at..at + 9, std::iter::repeat_n(b'g', 6000));
+    d.extend(time_slot(100, &[(1, point_order(0x000D_0012, 1.0, 2.0, None))]));
+    let b = replay(CHECKED_VERSION, 7003, 1000, &d);
+    let r = parse(&b).unwrap();
+    assert_eq!((r.map_path.len(), r.orders.len(), r.coverage.unparsed_bytes), (9009, 1, 0));
+    assert!(u32_at(&b, 0x2c) >= 3, "the start spans blocks");
+    let short = converts_like_it_reads(&b, "long path").unwrap();
+    let s = parse(&short).unwrap();
+    assert_eq!((s.map_path.as_str(), s.game_name.len(), s.orders.len()), ("maps\\x.w3x", 6000, 1));
+    assert!(u32_at(&short, 0x2c) < u32_at(&b, 0x2c), "one block fewer");
+    let back = set_map_path(&short, &r.map_path);
+    assert!(back.is_err(), "a path past MAX_MAP_PATH isn't written");
+    let longest = format!("Maps/{}", "q".repeat(MAX_MAP_PATH - 5));
+    assert_eq!(parse(&set_map_path(&short, &longest).unwrap()).unwrap().map_path, longest);
+}
+
+#[test]
+fn converting_damaged_records_never_panics() {
+    let rounds: u64 = std::env::var("W3PROJ_ROBUSTNESS_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(200);
+    let mut d = game_start(MAP, &[Slot { id: 1, name: "Alice", team: 0, color: 0, race: 1, computer: false }]);
+    for i in 0..30 {
+        d.extend(time_slot(250, &[(1, point_order(0x000D_000F, i as f32, 3.0, None))]));
+    }
+    let (mut converted, mut refused_n) = (0, 0);
+    for seed in 0..rounds {
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let mut b = d.clone();
+        // The damage in the lead-in and the settings (the first 80 bytes), where the conversion reads.
+        for _ in 0..1 + rng.below(3) {
+            let at = rng.below(80.min(b.len()));
+            match rng.below(3) {
+                0 => b[at] ^= 1 << rng.below(8),
+                1 => b[at] = rng.next() as u8,
+                _ => {
+                    b.remove(at);
+                }
+            }
+        }
+        match converts_like_it_reads(&replay(CHECKED_VERSION, 7003, 15_000, &b), &format!("seed {seed}")) {
+            Some(_) => converted += 1,
+            None => refused_n += 1,
+        }
+    }
+    eprintln!("{rounds} damaged lead-ins: {converted} converted, {refused_n} refused");
+    assert!(rounds < 20 || (converted > 0 && refused_n > 0), "both kinds of outcome seen");
 }
 
 #[test]

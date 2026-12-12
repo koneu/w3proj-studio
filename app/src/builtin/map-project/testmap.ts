@@ -4,7 +4,6 @@
 // -mapdiff <n>, -testmapprofile <name>, -fixedseed <n>. "Default" leaves a flag out, so the game uses its own.
 
 import type { Settings } from "../../extensions/api";
-import { joinPath } from "../../lib/paths";
 
 export const TEST_MAP_SETTINGS = {
   difficulty: "testMap.difficulty",
@@ -21,12 +20,7 @@ export const TEST_MAP_SETTINGS = {
   traceTriggers: "testMap.traceTriggers",
 } as const;
 
-/** Where Test Map packs the test copy with the recorder: build/test/ under the project, under the release output's
- *  file name (a replay of the test game then names the map as a release's would), never the release output itself. */
-export function testCopyPath(root: string, defaultOutput: string): string {
-  const name = defaultOutput.split(/[\\/]/).pop() || "map.w3x";
-  return joinPath(root, "build", "test", name);
-}
+export { testCopyPath } from "../../lib/paths";
 
 const DIFFICULTY: Record<string, string> = { easy: "0", normal: "1", hard: "2" };
 const WINDOW: Record<string, string> = { windowed: "windowed", windowedFullscreen: "windowedfullscreen", fullscreen: "fullscreen" };
