@@ -37,6 +37,7 @@
       { "id": "w3.triggers.open", "when": "map", "menu": "Module:1:3", "title": "Trigger Editor", "category": "Module", "keybinding": "f4" },
       { "id": "w3.triggers.variables", "when": "map", "title": "Trigger Editor: Variables", "category": "Module" },
       { "id": "w3.triggers.convertToCustomText", "when": "map", "title": "Convert Trigger to Custom Text…", "category": "Triggers" },
+      { "id": "w3.triggers.cinematicTimeline", "when": "map", "title": "Show Timeline", "category": "Cinematic" },
       { "id": "w3.triggers.copyAsText", "when": "map", "title": "Copy Trigger As Text", "category": "Triggers" },
       { "id": "w3.triggers.copyAsScript", "when": "map", "title": "Copy Trigger As Script", "category": "Triggers" },
       { "id": "w3.triggers.selectAll", "when": "map", "title": "Trigger Editor: Select All Lines", "category": "Triggers" },
