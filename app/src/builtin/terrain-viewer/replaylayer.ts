@@ -191,13 +191,16 @@ export interface FolderState {
   from: string; summary: string; replays: number; skipped: number; radius: number;
   /** Replays recognised by a hash of a packed map file, counted on request; the other map names' groups. */
   byHash: number; byRequest: number; otherMaps: { name: string; count: number }[];
+  /** The line said when replays went in through a recorded map although the project's map changed since. */
+  changed: string | null;
   expansions: { index: number; taken: number; medianText: string }[];
   starts: { index: number; openings: { rank: number; name: string; medianText: string }[] }[];
 }
 
 export function createReplayLayer(host: { refresh: () => void; /** A trigger entry clicked: its script name. */ openTrigger?: (name: string) => void;
   /** An expansion's row clicked: the place on the terrain. */ showPoint?: (x: number, y: number) => void;
-  /** A group of other map names' button clicked: the folder read again counting these names as this map. */ countMaps?: (folder: string, names: string[]) => void }) {
+  /** A group of other map names' button clicked: the folder read again counting these names as this map; with
+   *  `remember` (the group's "…and remember"), that name recorded for the project first. */ countMaps?: (folder: string, names: string[], remember?: string) => void }) {
   const title = h("div.terrain-legend-title");
   const rows = h("div.replay-players");
   const timeLabel = h("span");
@@ -241,10 +244,13 @@ export function createReplayLayer(host: { refresh: () => void; /** A trigger ent
       const el = h("button.replay-other-map", { type: "button", "data-map-name": g.name, title: `Read the folder again, counting the replays of ${g.name} as of this map` },
         h("span.replay-name", {}, g.name), h("span.replay-count", {}, `Count ${g.count === 1 ? "this replay" : `these ${g.count}`} as this map`));
       el.addEventListener("click", () => host.countMaps?.(from, [...r.counted, g.name]));
-      return el;
+      const keep = h("button.replay-remember-map", { type: "button", "data-map-name": g.name, title: `Count the replays of ${g.name} as of this map from now on (recorded in w3proj.toml; Replay: Recorded Maps… lists and removes it)` }, "…and remember") as HTMLButtonElement;
+      keep.addEventListener("click", () => host.countMaps?.(from, [...r.counted, g.name], g.name));
+      return h("div.replay-other-group", {}, el, keep);
     });
     folderBox.replaceChildren(
       h("div.terrain-legend-note.replay-summary", {}, r.summary),
+      ...(r.changed ? [h("div.terrain-legend-note.replay-changed", {}, r.changed)] : []),
       ...(groups.length ? [h("div.terrain-legend-note", {}, "Replays of other map names:"), ...groups] : []),
       ...(mines.length ? [h("div.terrain-legend-note", {}, `Expansion mines: a town hall ordered within ${r.radius} of the mine`), ...mines] : []),
       ...starts);
@@ -420,7 +426,7 @@ export function createReplayLayer(host: { refresh: () => void; /** A trigger ent
       players: (data?.players ?? []).map((p) => ({ id: p.id, name: p.name, color: p.color, drawn: last?.drawn[p.id] ?? 0, orders: p.orders })),
       painted: last?.painted ?? 0, lines: last?.lines ?? 0, coverage: data ? coverageText(data) : null,
       folder: folder ? { from: folder.from, summary: folder.report.summary, replays: folder.report.replays, skipped: folder.report.skipped.length, radius: folder.report.radius,
-        byHash: folder.report.byHash, byRequest: folder.report.byRequest, otherMaps: folder.report.otherMaps.map((g) => ({ ...g })),
+        byHash: folder.report.byHash, byRequest: folder.report.byRequest, otherMaps: folder.report.otherMaps.map((g) => ({ ...g })), changed: folder.report.changed ?? null,
         expansions: folder.report.expansions.map((e) => ({ index: e.index, taken: e.taken, medianText: e.medianText })),
         starts: folder.report.starts.map((s) => ({ index: s.index, openings: s.openings.map((o) => ({ rank: o.rank, name: o.name, medianText: o.medianText })) })) } : null,
       reading: cancelReading ? readingText.textContent ?? "" : null,

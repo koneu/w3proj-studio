@@ -3088,6 +3088,8 @@ async function replayFolder(page, found) {
   await page.evaluate(`window.__realInvoke = w3.backend.invoke`);
   // The test copy the check writes, and what was there before (restored at the end).
   let copyPath = null, copyBefore = null;
+  // w3proj.toml before the check records map identities in it (put back at the end if the check stopped halfway).
+  let manifestBefore = null;
   try {
     const state = async () => (await page.evaluate(`(async () => (await w3.services.get("w3.terrain")).editors.get(w3.editors.activePath())?.viewCommands?.state() ?? null)()`));
     await until("the terrain view", async () => (await state()) !== null, 20000);
@@ -3180,6 +3182,47 @@ async function replayFolder(page, found) {
     const again = await convert();
     if (!/there already/.test(String(again))) fail(`converting onto the written file again answered ${lit(again)}`);
 
+    // A map file recorded for the project (Replay: This Project Is Also Map…, as the import records its source): a .w3g
+    // holding its SHA-1 and a .nwg naming its MD5 count by hash with no packed copy of it anywhere. Made-up bytes.
+    manifestBefore = readFileSync(join(k.root, "w3proj.toml"));
+    const source = join(k.root, "replays-source", "Made Up Original.w3x");
+    mkdirSync(join(k.root, "replays-source"), { recursive: true });
+    const sourceBytes = Buffer.from(`a made-up original map for the replay check ${Date.now()}`);
+    writeFileSync(source, sourceBytes);
+    const added = await page.evaluate(`w3.commands.execute("w3.terrain.replayAlsoMap", ${lit(source)}).then((v) => v, (e) => "error: " + String(e))`);
+    const srcSha1 = createHash("sha1").update(sourceBytes).digest(), srcMd5 = createHash("md5").update(sourceBytes).digest("hex");
+    if (added?.added !== true || added.entry?.sha1 !== srcSha1.toString("hex") || added.entry?.md5 !== srcMd5) fail(`Replay: This Project Is Also Map… answered ${lit(added)}`);
+    const recFolder = join(k.root, "replays-recorded");
+    rmSync(recFolder, { recursive: true, force: true });
+    mkdirSync(recFolder, { recursive: true });
+    writeFileSync(join(recFolder, "g.w3g"), madeUpReplay("maps\\Download\\Original Renamed.w3x", moves, 60000, srcSha1));
+    writeFileSync(join(recFolder, "h.nwg"), madeUpReplay(`Maps/dz/rpg/${srcMd5.toUpperCase()}.w3x`, moves, 60000));
+    writeFileSync(join(recFolder, "i.w3g"), madeUpReplay("Maps/Remembered Elsewhere.w3x", moves, 60000));
+    const legendOf = () => page.evaluate(`(() => { const l = document.querySelector(".replay-legend"); return l && !l.hidden ? { changed: l.querySelector(".replay-changed")?.textContent ?? null, remember: [...l.querySelectorAll(".replay-remember-map")].map((b) => b.dataset.mapName) } : null; })()`);
+    if ((await open(recFolder)) !== true) fail("the recorded map's folder wasn't opened");
+    await until("the recorded map's replays", async () => (s = await state()).replay.folder?.from === recFolder && s.replay.reading === null, 20000).catch(() => fail(`the recorded map's folder: ${lit(s?.replay.folder)}`));
+    let rf = s?.replay.folder, rl = await legendOf();
+    if (!rf || rf.replays !== 2 || rf.byHash !== 2 || rf.changed !== null || lit(rf.otherMaps) !== lit([{ name: "remembered elsewhere", count: 1 }]) || rl?.changed !== null || lit(rl?.remember) !== lit(["remembered elsewhere"])) fail(`matched through the recorded map: ${lit(rf)}, legend ${lit(rl)}`);
+    // The project's map changed since the map file was recorded: still counted, the legend says so in one line.
+    await k.tool("place_objects", { objects: [{ id: "ngol", x: sx - 1500, y: sy + 1500, player: 28 }], ignoreRoom: true });
+    await k.save();
+    await open(recFolder);
+    await until("the changed map's line", async () => (s = await state()).replay.folder?.changed && s.replay.reading === null, 20000).catch(() => fail(`after the map changed: ${lit(s?.replay.folder)}`));
+    rl = await legendOf();
+    if (s?.replay.folder?.replays !== 2 || !/^2 replays went in through a map recorded for this project \(Made Up Original\.w3x, recorded \d{4}-\d\d-\d\d\), and the project's map has changed since/.test(rl?.changed ?? "")) fail(`the changed map's line: ${lit(rl)}, ${lit(s?.replay.folder)}`);
+    // "…and remember" on the other name's group, as a person clicks it: counted now, and a second open counts it without the button.
+    await page.evaluate(`document.querySelector('.replay-remember-map[data-map-name="remembered elsewhere"]').click()`);
+    await until("the group remembered", async () => (s = await state()).replay.folder?.from === recFolder && s.replay.folder.replays === 3 && s.replay.reading === null, 20000).catch(() => fail(`after "…and remember": ${lit(s?.replay.folder)}`));
+    await open(recFolder);
+    await until("the second open", async () => (s = await state()).replay.folder?.from === recFolder && s.replay.reading === null, 20000);
+    rf = s?.replay.folder;
+    if (!rf || rf.replays !== 3 || rf.byRequest !== 0 || rf.otherMaps.length !== 0) fail(`a second open after "…and remember": ${lit(rf)}`);
+    // Replay: Recorded Maps… lists both; removing them leaves w3proj.toml as it was.
+    const listed = await page.evaluate(`window.__realInvoke.call(w3.backend, "replay_map_sources", { root: w3.workspace.project().root })`);
+    if (lit(listed?.maps?.map((m) => [m.from, m.file ?? m.name])) !== lit([["added", "Made Up Original.w3x"], ["remembered", "remembered elsewhere"]])) fail(`the recorded maps: ${lit(listed)}`);
+    for (const m of listed?.maps ?? []) await page.evaluate(`w3.commands.execute("w3.terrain.replayMaps", ${lit({ remove: m })})`);
+    if (!readFileSync(join(k.root, "w3proj.toml")).equals(manifestBefore)) fail(`w3proj.toml after removing both: ${readFileSync(join(k.root, "w3proj.toml"), "utf8")}`);
+
     // An empty folder answers plainly.
     const empty = join(k.root, "no-replays");
     mkdirSync(empty, { recursive: true });
@@ -3204,6 +3247,7 @@ async function replayFolder(page, found) {
     await page.evaluate(`(() => { if (window.__realInvoke) w3.backend.invoke = window.__realInvoke; window.__realInvoke = undefined; })()`).catch(() => {});
     await page.evaluate(`(() => { if (window.__realInputBox) w3.window.inputBox = window.__realInputBox; window.__realInputBox = undefined; })()`).catch(() => {});
     if (copyPath) { if (copyBefore) writeFileSync(copyPath, copyBefore); else rmSync(copyPath, { force: true }); }
+    if (manifestBefore && !readFileSync(join(k.root, "w3proj.toml")).equals(manifestBefore)) writeFileSync(join(k.root, "w3proj.toml"), manifestBefore);
     await k.save().catch(() => {});
     await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
     await restoreWindow(page);

@@ -211,7 +211,7 @@ export function createViewControl(sess: TerrainSession, d: ViewControlHost) {
     refresh: () => { if (groundLayersOn().replayOrders) void refreshLayers(); },
     showPoint: (x, y) => { void w3.commands.execute("w3.terrain.showPoint", x, y).catch((e) => void w3.window.showInfo(`Couldn't show ${x}, ${y}: ${String(e)}`)); },
     openTrigger: (name) => { void w3.commands.execute("w3.triggers.revealScriptName", name).catch((e) => void w3.window.showInfo(`Couldn't open the trigger ${name}: ${String(e)}`)); },
-    countMaps: (folder, names) => { void w3.commands.execute("w3.terrain.replayOpenFolder", { folder, countMaps: names }).catch((e) => void w3.window.showInfo(`Couldn't read ${folder} again: ${String(e)}`)); },
+    countMaps: (folder, names, remember) => { void w3.commands.execute("w3.terrain.replayOpenFolder", { folder, countMaps: names, ...(remember ? { remember } : {}) }).catch((e) => void w3.window.showInfo(`Couldn't read ${folder} again: ${String(e)}`)); },
   });
   let analysisLabels: { x: number; y: number; el: HTMLElement }[] = [];
   /** The marks of the Analysis layer (mines, camps) and of the comparison are made again, in the label layer with the others. */

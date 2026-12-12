@@ -53,6 +53,7 @@ pub(crate) async fn project_unpack(
     refuse_deletes: Option<bool>,
     replaces: Option<String>,
     overwrite_mdl_headers: Option<bool>,
+    record_source: Option<bool>,
 ) -> CmdResult<Value> {
     let user_formats = user_format_dirs(&app)?;
     // The game's file names, for files a map has replaced (asked only when names are missing).
@@ -93,6 +94,7 @@ pub(crate) async fn project_unpack(
             refuse_deletes: refuse_deletes.unwrap_or(false),
             replaces: replaces.map(PathBuf::from),
             overwrite_mdl_headers: overwrite_mdl_headers.unwrap_or(false),
+            record_source: record_source.unwrap_or(false),
         };
         let mut codecs = Registry::for_project(Path::new(&dir), &user_formats).map_err(err)?;
         if let Some(source) = trigger_data {

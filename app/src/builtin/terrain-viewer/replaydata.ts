@@ -38,9 +38,24 @@ export function mapNameMd5(path: string | undefined | null): string {
   return /^[0-9a-f]{32}$/.test(key) ? key : "";
 }
 
-/** What a replay is matched to the open map by: the project's map name (mapKey) and the hashes of its packed map files
- *  that are there (the release output, the test copy). */
-export interface MapIdentity { name: string; md5: string[]; sha1: string[] }
+/** What a replay is matched to the open map by: the project's map name (mapKey), the hashes of its packed map files
+ *  that are there (the release output, the test copy) and of the map files it records (w3proj.toml [[replay.maps]]:
+ *  the import source, the files added), and the other map names it records (`names`, as mapKey gives them). */
+export interface MapIdentity { name: string; md5: string[]; sha1: string[]; names?: string[] }
+
+/** A map identity the project records (w3proj.toml [[replay.maps]], w3proj::project::map_sources): a map file's
+ *  (`file`, `size`, `sha1`, `md5`) or a replay group's map name or hash. `from`: "import" (the file the project was
+ *  imported or synced from), "added" (Replay: This Project Is Also Map…), "remembered" (the folder report's "…and
+ *  remember"). `map_digest`: the project's map/ folder when it was recorded. */
+export interface RecordedMap { from: string; file?: string; size?: number; sha1?: string; md5?: string; name?: string; date?: string; map_digest?: string }
+
+/** The recorded identity `r` was played on, if one is: by the MD5 its map path names, the SHA-1 in its settings, or
+ *  its map name. */
+export function recordedMatch(r: Pick<ReplayData, "mapPath" | "mapSha1">, recorded: readonly RecordedMap[]): RecordedMap | undefined {
+  const md5 = mapNameMd5(r.mapPath), sha1 = r.mapSha1?.toLowerCase(), key = mapKey(r.mapPath);
+  return recorded.find((m) => (md5 && m.md5?.toLowerCase() === md5) || (sha1 && m.sha1?.toLowerCase() === sha1))
+    ?? recorded.find((m) => key && m.name && mapKey(m.name) === key);
+}
 
 /** How a replay was recognised as of the map: its map file name ("name"; also a replay or a map of no name at all), the
  *  map file's MD5 as its name ("md5", a NetEase replay), the map file's SHA-1 in its settings ("sha1"); null: not. */
@@ -54,5 +69,6 @@ export function mapMatch(r: Pick<ReplayData, "mapPath" | "mapSha1">, map: MapIde
   if (md5 && id.md5.some((h) => h.toLowerCase() === md5)) return "md5";
   const sha1 = r.mapSha1?.toLowerCase();
   if (sha1 && id.sha1.some((h) => h.toLowerCase() === sha1)) return "sha1";
+  if (id.names?.some((n) => mapKey(n) === theirs)) return "name";
   return null;
 }

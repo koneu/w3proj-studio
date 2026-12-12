@@ -237,6 +237,10 @@ pub fn folder_lines(report: &serde_json::Value) -> Vec<String> {
     let text = |v: &Value| v.as_str().unwrap_or("?").to_string();
     let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
     let mut out = vec![text(&report["summary"])];
+    // Replays matched through a recorded map although the project's map changed since (replayfolder.ts changedSince).
+    if let Some(c) = report["changed"].as_str() {
+        out.push(format!("warning: {c}"));
+    }
     for s in list(&report["skipped"]) {
         out.push(format!("  skipped {}: {} ({})", text(&s["file"]), text(&s["kind"]), text(&s["message"])));
     }
@@ -309,6 +313,9 @@ mod tests {
         // Nothing of this map: only what was said.
         let none = json!({ "summary": "The folder holds no replay (.w3g file).", "replays": 0, "skipped": [] });
         assert_eq!(folder_lines(&none), vec!["The folder holds no replay (.w3g file)."]);
+        // Matched through the import source although the map changed since: one line under the summary.
+        let changed = json!({ "summary": "s", "replays": 0, "changed": "1 replay went in through …" });
+        assert_eq!(folder_lines(&changed), vec!["s", "warning: 1 replay went in through …"]);
     }
 
     #[test]

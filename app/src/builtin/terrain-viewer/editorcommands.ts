@@ -15,8 +15,8 @@ import { ITEM_DROPS_DOC } from "./dropstab";
 import { DROP_OVERVIEW_DOC } from "./dropoverviewtab";
 import { projectTerrain } from "./editorshare";
 import type { BackendCommand } from "../../extensions/backendcommands";
-import { mapMatch, mapNameMd5, REPLAY_EXTENSIONS, type ReplayData } from "./replaydata";
-import { folderReport, mapIdentity, mergedOrders } from "./replayfolder";
+import { mapMatch, mapNameMd5, REPLAY_EXTENSIONS, type RecordedMap, type ReplayData } from "./replaydata";
+import { folderReport, mapIdentity, mergedOrders, recordedLabel, recordedMaps, rememberedEntry } from "./replayfolder";
 import { loadRecordedTest, recordingsFolder } from "./recordedtest";
 import { recordingKey } from "../../lib/recording";
 import type { TerrainHost } from "./host";
@@ -26,6 +26,9 @@ import { registerHeightMapCommands } from "./heightmapcmds";
 const GRIDS = ["none", "small", "medium", "large"];
 /** The file dialogs' filter for replays: the game's and the NetEase platform's. */
 const REPLAY_FILTER = { name: "Replays (.w3g, .nwg)", extensions: REPLAY_EXTENSIONS };
+/** The file dialog's filter for a map file Replay: This Project Is Also Map… records. */
+const MAP_FILTER = { name: "Maps (.w3x, .w3m)", extensions: ["w3x", "w3m"] };
+const baseName = (p: string) => p.split(/[\\/]/).pop() ?? p;
 /** What a View item's toggle answered, as what to tell the person: nothing when it was done (a state, or one of
  *  `states`), the reason when it wasn't (game view). */
 const why = (answer: boolean | string, states: readonly string[] = []): string | null =>
@@ -208,7 +211,7 @@ export function registerEditorCommands(w3: W3Api, host: TerrainHost): Disposable
       if (!same()) return false;
       if (!mapMatch(data, identity)) {
         const md5 = mapNameMd5(data.mapPath);
-        const theirs = md5 ? `a map file whose MD5 is ${md5}, which no packed map of this project has` : data.mapPath.split(/[\\/]/).pop();
+        const theirs = md5 ? `a map file whose MD5 is ${md5}, which no packed or recorded map of this project has` : data.mapPath.split(/[\\/]/).pop();
         const go = await w3.window.confirm(`This replay was recorded on ${theirs}, and the open map is ${project.default_output.split(/[\\/]/).pop()}: its orders may not fit this map. Show them anyway?`, "Show", 60_000);
         if (!go || !same()) return false;
       }
@@ -229,11 +232,16 @@ export function registerEditorCommands(w3: W3Api, host: TerrainHost): Disposable
       const project = w3.workspace.project();
       if (!project) throw new Error("Open or import a project first.");
       const same = () => w3.workspace.project()?.root === project.root;
-      const asked = given && typeof given === "object" ? given as { folder?: unknown; countMaps?: unknown; anyMap?: unknown } : {};
+      const asked = given && typeof given === "object" ? given as { folder?: unknown; countMaps?: unknown; anyMap?: unknown; remember?: unknown } : {};
       const count = { countMaps: Array.isArray(asked.countMaps) ? asked.countMaps.filter((n): n is string => typeof n === "string") : [], anyMap: asked.anyMap === true };
       const named = typeof given === "string" ? given : typeof asked.folder === "string" ? asked.folder : "";
       const folder = named || await w3.window.pickFolder({ title: "Open a folder of replays" });
       if (!folder || !same()) return false;
+      // "…and remember": the group's map name (or the MD5 it is) recorded in w3proj.toml, so the next read counts it.
+      if (typeof asked.remember === "string" && asked.remember) {
+        await w3.backend.invoke("replay_map_source_add", { root: project.root, entry: { from: "remembered", ...rememberedEntry(asked.remember) } });
+        if (!same()) return false;
+      }
       const view = await frontView(same);
       if (!view) return false;
       let stop = false;
@@ -250,6 +258,47 @@ export function registerEditorCommands(w3: W3Api, host: TerrainHost): Disposable
       if (shown) throw new Error(shown);
       void w3.window.showInfo(done.report.summary);
       return true;
+    }),
+    // Replay: This Project Is Also Map… (palette): a map file whose replays count as this project's (by its SHA-1 and
+    // MD5), recorded in w3proj.toml [[replay.maps]] beside the import source: for a project imported before Studio
+    // recorded it, or another version of the map. `given`: the map file (scripts and tests), else the file dialog.
+    // The entry recorded (`added` false when the project knew the map), or null when cancelled.
+    w3.commands.register("w3.terrain.replayAlsoMap", async (given?: unknown) => {
+      const project = w3.workspace.project();
+      if (!project) throw new Error("Open or import a project first.");
+      const file = typeof given === "string" && given ? given : await w3.window.pickFile({ title: "A map file this project also is (its replays count as this map's)", filters: [MAP_FILTER] });
+      if (!file || w3.workspace.project()?.root !== project.root) return null;
+      const done = await w3.backend.invoke<{ added: boolean; entry: RecordedMap }>("replay_map_source_add", { root: project.root, file });
+      const name = baseName(file);
+      void w3.window.showInfo(done.added ? `Replays of ${name} now count as this map (recorded in w3proj.toml).` : `This project knows ${name} already: its replays count as this map.`);
+      return done;
+    }),
+    // Replay: Recorded Maps… (palette): the map identities replays are matched by besides the project's own packed
+    // files, as a list; one picked is removed after a yes. `given`: `{ remove: <an entry as listed> }` (scripts and
+    // tests). The list as it is after, or null when cancelled.
+    w3.commands.register("w3.terrain.replayMaps", async (given?: unknown) => {
+      const project = w3.workspace.project();
+      if (!project) throw new Error("Open or import a project first.");
+      const invoke = (c: string, a: Record<string, unknown>) => w3.backend.invoke(c as BackendCommand, a);
+      const got = await recordedMaps(invoke, project.root);
+      if (got.error) throw new Error(`w3proj.toml can't be read: ${got.error}`);
+      let entry = given && typeof given === "object" ? (given as { remove?: RecordedMap }).remove : undefined;
+      if (!entry) {
+        if (!got.maps.length) { void w3.window.showInfo(`This project records no map file for replays${got.problems.length ? ` (${got.problems.length} entr${got.problems.length === 1 ? "y" : "ies"} of w3proj.toml passed over)` : ""}. Replay: This Project Is Also Map… adds one.`); return got.maps; }
+        const from: Record<string, string> = { import: "imported from", added: "added", remembered: "remembered from a replay folder" };
+        const picked = await w3.window.quickPick(got.maps.map((m) => ({
+          label: m.file ?? m.name ?? m.md5 ?? m.sha1 ?? "?",
+          description: `${from[m.from] ?? m.from}${m.date ? `, ${m.date.slice(0, 10)}` : ""}`,
+          detail: [m.sha1 ? `SHA-1 ${m.sha1}` : "", m.md5 ? `MD5 ${m.md5}` : ""].filter(Boolean).join("  ") || "matched by name",
+          value: m,
+        })), { placeholder: "The maps whose replays count as this project's: pick one to remove it" });
+        if (!picked?.value) return null;
+        if (!await w3.window.confirm(`Stop counting the replays of ${recordedLabel(picked.value)} as this map?`, "Remove", 60_000)) return null;
+        entry = picked.value;
+      }
+      if (w3.workspace.project()?.root !== project.root) return null;
+      await w3.backend.invoke("replay_map_source_remove", { root: project.root, entry });
+      return (await recordedMaps(invoke, project.root)).maps;
     }),
     // Replay: Convert… (palette): a copy of a replay with another map path in its settings (w3proj::replay::convert_file,
     // as `w3proj replay convert`), e.g. a NetEase replay (.nwg, its map named by the file's MD5) for the game's own map

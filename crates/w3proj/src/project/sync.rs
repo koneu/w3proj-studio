@@ -620,6 +620,10 @@ pub struct UnpackOptions {
     /// Write incoming `.mdl` files verbatim even when only their export header lines changed (used when
     /// restoring a checkpoint or overwriting an existing project).
     pub overwrite_mdl_headers: bool,
+    /// Record the map file's identity (file name, size, SHA-1, MD5, date) in the manifest's `[[replay.maps]]`
+    /// (`map_sources`), so replays of that file count as of the project: the app's Import Map and Sync from Map, and
+    /// `w3proj unpack`. Not for a checkpoint or a chapter added to a campaign. A map folder has no file to record.
+    pub record_source: bool,
 }
 
 /// Extracts, asking `more_names` for candidates if files are left unnamed (`extract_more`).
@@ -655,7 +659,16 @@ pub fn unpack(map: &Path, project: &Path, codecs: &Registry, opts: &UnpackOption
             return Err(Error::WouldDelete(gone));
         }
     }
-    write_project(project, ex, true, opts.overwrite_mdl_headers)
+    let mut report = write_project(project, ex, true, opts.overwrite_mdl_headers)?;
+    // After the files: the map digest recorded is the project's map as written. The project is written whether or not
+    // this works; what kept it from being recorded is said.
+    if opts.record_source && map.is_file() {
+        match super::map_sources::of_file(project, map, super::map_sources::FROM_IMPORT).and_then(|s| super::map_sources::add(project, s.clone()).map(|_| s)) {
+            Ok(s) => report.source = Some(s),
+            Err(e) => report.source_error = Some(e.to_string()),
+        }
+    }
+    Ok(report)
 }
 
 /// The path made absolute and canonical where it exists (a project folder may not exist yet: then

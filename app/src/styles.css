@@ -519,6 +519,11 @@ input[type="color"] { width: 44px; height: 26px; padding: 0 2px; background: var
 .replay-trace-entry.later { opacity: 0.4; }
 .replay-other-map { display: flex; align-items: center; gap: 6px; width: 100%; margin: 1px 0; padding: 2px 4px; border: 1px solid rgba(255, 255, 255, 0.35); border-radius: 2px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .replay-other-map:hover, .replay-other-map:focus-visible { background: rgba(255, 255, 255, 0.15); }
+.replay-other-group { display: flex; gap: 4px; align-items: stretch; }
+.replay-other-group .replay-other-map { flex: 1; width: auto; }
+.replay-remember-map { margin: 1px 0; padding: 2px 4px; border: 1px solid rgba(255, 255, 255, 0.35); border-radius: 2px; background: none; color: inherit; font: inherit; cursor: pointer; white-space: nowrap; }
+.replay-remember-map:hover, .replay-remember-map:focus-visible { background: rgba(255, 255, 255, 0.15); }
+.replay-changed { color: #ffd479; }
 .replay-trace-entry.fired .replay-trace-time { color: #ffd21f; }
 .replay-trace-time { font-variant-numeric: tabular-nums; flex: none; }
 .replay-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

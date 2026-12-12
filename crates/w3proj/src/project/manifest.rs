@@ -202,6 +202,12 @@ pub struct UnpackReport {
     /// with `/` between folders: only the `// MDLFile version` / `// Exported on` header lines differed.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub kept_mdl: Vec<String>,
+    /// With `UnpackOptions::record_source`: the map file's identity as recorded (`map_sources`; there already counts),
+    /// or why it couldn't be (the project is written all the same).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<super::map_sources::MapSource>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_error: Option<String>,
 }
 
 impl UnpackReport {

@@ -131,6 +131,8 @@
       { "id": "w3.terrain.replayOpen", "when": "map", "title": "Open…", "category": "Replay" },
       { "id": "w3.terrain.replayOpenFolder", "when": "map", "title": "Open Folder…", "category": "Replay" },
       { "id": "w3.terrain.replayOpenRecorded", "when": "map", "title": "Open Recorded Test…", "category": "Replay" },
+      { "id": "w3.terrain.replayAlsoMap", "when": "map", "title": "This Project Is Also Map…", "category": "Replay" },
+      { "id": "w3.terrain.replayMaps", "when": "map", "title": "Recorded Maps…", "category": "Replay" },
       { "id": "w3.terrain.cinematicShow", "when": "map", "title": "Cinematic: Show a Trigger's Timeline in the Terrain View", "category": "Terrain", "hidden": true },
       { "id": "w3.terrain.replayConvert", "when": "map", "title": "Convert…", "category": "Replay" },
       { "id": "w3.terrain.toggleFogEffects", "when": "terrain", "title": "Toggle Fog Effects", "category": "Terrain" },
