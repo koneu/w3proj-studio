@@ -1,0 +1,74 @@
+name: Bug report
+description: Something crashes, is saved wrongly or doesn't do what it should.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time. One problem per issue is easiest to follow up.
+        If Studio only behaves differently from the World Editor, the "Difference from the World Editor" form fits better.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What kind of problem is it?
+      options:
+        - A map or project was saved wrongly or damaged
+        - The app crashed or froze
+        - Something doesn't work as described
+        - Something looks wrong on screen
+        - The command line tool (w3proj)
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you saw, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to get there
+      description: The shortest way you know to make it happen again. Say so if it only happened once.
+      placeholder: |
+        1. Open …
+        2. Run the command "…"
+        3. …
+    validations:
+      required: true
+  - type: input
+    id: map
+    attributes:
+      label: Which map?
+      description: >
+        A map that ships with the game: its name is enough. Your own map: attach it (zipped) if you can share it,
+        or the smallest file that shows the problem. Please don't attach maps made by Blizzard or by other people.
+  - type: input
+    id: version
+    attributes:
+      label: Studio version or commit
+      description: The release you installed, `w3proj --version`, or the commit you built from.
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows
+        - Linux
+    validations:
+      required: true
+  - type: input
+    id: game
+    attributes:
+      label: Warcraft III version
+      description: If the problem involves the game's files, Test Map or the World Editor.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Messages, logs, pictures
+      description: The error text, the Output panel's content, what `w3proj check` prints, a screenshot.
+      render: text

@@ -1,0 +1,56 @@
+name: Difference from the World Editor
+description: Studio shows, saves or does something differently from the original World Editor, or can't do something it can.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The goal is that Studio can do everything the World Editor can. The layout is meant to differ (side views,
+        tabs, command palette); inside the terrain view the World Editor's keys and mouse behaviour count.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Terrain view (drawing, lighting, water, doodads, units)
+        - Terrain tools (brushes, cliffs, ramps, placing objects)
+        - Object Editor
+        - Trigger Editor
+        - Map properties, players, forces
+        - Sound Editor
+        - Import Manager
+        - Campaign Editor
+        - AI Editor
+        - A saved file differs
+        - Something the World Editor can do is missing
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: we
+    attributes:
+      label: What the World Editor does
+    validations:
+      required: true
+  - type: textarea
+    id: studio
+    attributes:
+      label: What Studio does
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps, the same in both
+      description: A map and position help a lot for anything on the terrain.
+  - type: textarea
+    id: pictures
+    attributes:
+      label: Pictures
+      description: Screenshots of both, from the same place if you can.
+  - type: input
+    id: version
+    attributes:
+      label: Studio version or commit, and the game's version
+    validations:
+      required: true

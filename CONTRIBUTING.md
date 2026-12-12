@@ -70,7 +70,9 @@ file. A bug fix should have a test that fails without the fix.
 
 ## Reporting bugs and ideas
 
-Open an issue. For a bug, say what you did, what you expected and what happened, the platform (Windows or Linux),
+Open an issue; the forms ask for what is needed: a bug report, a difference from the World Editor, a feature
+suggestion, or feedback on a session with an AI assistant through the MCP server (that form has a prompt for asking
+the AI for its own feedback before the session ends). For a bug, say what you did, what you expected and what happened, the platform (Windows or Linux),
 and the app's version. If a map shows the problem, describe how to make such a map, or attach one you made yourself;
 please don't attach maps you don't have the right to share.
 

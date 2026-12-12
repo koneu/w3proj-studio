@@ -1,0 +1,86 @@
+name: MCP feedback
+description: "How working on a map through an AI assistant and Studio's MCP server went: what worked, where it got stuck, what is missing."
+labels: ["mcp"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Studio's MCP tools and guides are shaped by sessions like yours, good and bad.
+
+        **Tip: ask the AI for its own feedback before you close the session.** It knows which tools it reached for
+        and didn't find, which answers misled it and where it had to guess. A prompt you can paste:
+
+        > We're done for now. Please give feedback on W3Proj Studio's MCP server for its developers:
+        > 1. Which tools did you use most, and which answers were hard to use (too long, too little, unclear)?
+        > 2. What did you want to do that no tool offered, and how did you work around it?
+        > 3. Which tool calls failed or were refused, with the tool's name, your arguments and the message?
+        > 4. Where did a guide or a tool description mislead you, or leave out something you needed?
+        > 5. What did you have to check by a screenshot or ask me that a tool could have told you?
+        > 6. If you could add or change three things, which?
+        > Be specific and name the tools. Don't be polite about it.
+
+        Paste its answer below as it is. Your own impression matters as much: the AI can't see the result in the game.
+  - type: textarea
+    id: task
+    attributes:
+      label: What did you ask the AI to do?
+      description: The task in a sentence or two, or your prompt.
+      placeholder: e.g. "Make a two-player melee map on Lordaeron Summer with a lake in the middle and mirrored creep camps."
+    validations:
+      required: true
+  - type: dropdown
+    id: outcome
+    attributes:
+      label: How did it turn out?
+      options:
+        - Done, and I'd use the result
+        - Done, but I had to fix a lot by hand
+        - Partly done
+        - It got stuck or gave up
+        - It damaged the map
+    validations:
+      required: true
+  - type: textarea
+    id: ai
+    attributes:
+      label: The AI's own feedback
+      description: Its answer to the prompt above, unedited.
+  - type: textarea
+    id: mine
+    attributes:
+      label: Your impression
+      description: >
+        What went well, where it struggled, what you had to explain or correct, how the map looks and plays.
+        Pictures are welcome.
+  - type: textarea
+    id: failed
+    attributes:
+      label: Tool calls that failed or surprised you
+      description: The tool's name, the arguments and what came back, if you have them.
+      render: text
+  - type: input
+    id: client
+    attributes:
+      label: AI client and model
+      description: e.g. Claude Code with Claude Opus, Claude Desktop, Cursor with …
+    validations:
+      required: true
+  - type: checkboxes
+    id: settings
+    attributes:
+      label: MCP settings in use
+      options:
+        - label: Write tools on (`mcp.writeTools`)
+        - label: Save tool on (`mcp.saveTool`)
+        - label: My own rules or guides added
+  - type: input
+    id: version
+    attributes:
+      label: Studio version or commit, and operating system
+    validations:
+      required: true
+  - type: input
+    id: map
+    attributes:
+      label: Which map?
+      description: A new map, a map that ships with the game (its name), or your own (attach it zipped if you can share it).

@@ -1,0 +1,38 @@
+name: Feature suggestion
+description: An idea for something Studio could do, beyond what the World Editor does or to make work easier.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: The task or the annoyance behind the idea. This matters more than the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help?
+      description: What you would see or do in the app, the command line or through an AI.
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: How would you know it works?
+      description: One or two sentences. An example map or situation is welcome.
+  - type: textarea
+    id: today
+    attributes:
+      label: What do you do today instead?
+      description: Another tool, a script, the World Editor, by hand.
+  - type: checkboxes
+    id: where
+    attributes:
+      label: Where would it live?
+      options:
+        - label: In the app
+        - label: In the command line tool (w3proj)
+        - label: As an MCP tool for AI assistants
+        - label: As an extension
+        - label: Not sure
