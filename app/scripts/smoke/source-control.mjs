@@ -289,9 +289,14 @@ async function mergeConflictList(page, found) {
   git("switch", "-q", "-c", "other2");
   editTrigger(disable("MeleeClearExcessUnits"));
   editTrigger((t) => t.split("\n").filter((l) => !l.includes('"MeleeStartingAI"')).join("\n"));
+  // The same merge has a second file with a conflict (the unit's hit points again): settled first, it is staged
+  // together with the trigger by the one Stage Files at the end.
+  const hitPoints = (to) => writeFileSync(unitFile, readFileSync(unitFile, "utf8").replace(/("field":\s*"uhpm"[^}]*"value":\s*)650/, `$1${to}`));
+  hitPoints(700);
   git("commit", "-q", "-am", "theirs: trigger");
   git("switch", "-q", "main");
   editTrigger(disable("MeleeStartingAI"));
+  hitPoints(800);
   git("commit", "-q", "-am", "ours: trigger");
   const merged2 = git("-c", `merge.w3proj.driver='${cli.replace(/\\/g, "/")}' merge-file %O %A %B %P`, "merge", "--no-edit", "other2");
   if (merged2.status === 0) return fail("the trigger merge had no conflict");
@@ -303,13 +308,18 @@ async function mergeConflictList(page, found) {
   const label = "trigger Melee Initialization, action 7";
   const listed2 = await page.evaluate(`w3.services.get("w3.problems").then((s) => s.run()).then((p) => p.filter((x) => /#ecas\\//.test(x.about ?? "")).map((x) => x.message + " | " + x.about))`);
   if (listed2.length !== 1 || !listed2[0].includes(label) || !listed2[0].includes("#ecas/b7")) return fail(`the Problems view lists ${lit(listed2)} for the trigger, one conflict "${label}" expected`);
+  const unitRow = `[...document.querySelectorAll(".problem-row")].find((r) => r.textContent.includes("field uhpm"))`;
+  await until("the second file's row", () => page.evaluate(`!!${unitRow}`), 15000).catch(() => fail("the Problems view shows no row for the unit's conflict of the trigger merge"));
+  await page.evaluate(`[...(${unitRow})?.querySelectorAll(".problem-fix") ?? []].find((x) => x.textContent === "Take Incoming")?.click()`);
+  await until("the unit's incoming value written", () => { try { return mod(JSON.parse(readFileSync(unitFile, "utf8")), "uhpm") === 700; } catch { return false; } }, 20000)
+    .catch(() => fail(`Take Incoming of the trigger merge's unit left ${lit(readFileSync(unitFile, "utf8"))}`));
   const row2 = `[...document.querySelectorAll(".problem-row")].find((r) => r.textContent.includes(${lit(label)}))`;
   await until("the trigger conflict's row", () => page.evaluate(`!!${row2}`), 15000).catch(() => fail("the Problems view shows no row for the trigger conflict"));
   const clicked2 = await page.evaluate(`(() => { const b = [...(${row2})?.querySelectorAll(".problem-fix") ?? []].find((x) => x.textContent === "Take Incoming"); b?.click(); return !!b; })()`);
   if (!clicked2) return fail("the trigger conflict's row has no Take Incoming button");
   await until("the incoming deletion written", () => { try { return !actions().some((a) => a.startsWith("MeleeStartingAI")); } catch { return false; } }, 20000)
     .catch(() => fail(`Take Incoming left the actions ${lit(actions())}`));
-  await until("the trigger staged", () => unmerged() === "" && !existsSync(sideFile), 15000).catch(() => fail(`after the trigger was settled: unmerged ${lit(unmerged())}, side file ${existsSync(sideFile)}`));
+  await until("both files staged", () => unmerged() === "" && !existsSync(sideFile), 15000).catch(() => fail(`after the unit and the trigger were settled (Stage Files adds both): unmerged ${lit(unmerged())}, side file ${existsSync(sideFile)}`));
   if (git("commit", "-q", "--no-edit").status !== 0) fail("the trigger merge doesn't commit after its conflict was settled");
   if (!actions().includes("MeleeClearExcessUnits off")) fail(`the merged trigger lost the incoming change: ${lit(actions())}`);
   await page.evaluate(`w3.editors.saveAll()`);

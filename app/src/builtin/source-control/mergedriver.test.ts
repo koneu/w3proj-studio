@@ -76,6 +76,21 @@ test("Take Incoming settles the entry; the last one offers Stage Files, which ad
   assert.ok(!quiet.log.some((l) => l.startsWith("stage")));
 });
 
+test("Stage Files adds every file settled in the merge, not only the last one", async () => {
+  const answer: Settled = { remaining: 1, done: [CONFLICT.file], sideFile: true };
+  const other = { ...CONFLICT, file: "map/objects/items/original/ratc.json" };
+  const { w3, log } = app([CONFLICT, other], answer, { answer: "Stage Files" });
+  const [a, b] = await mergeConflictsCheck(w3).run();
+  await a.fixes![1].run();
+  await tick();
+  assert.ok(!log.some((l) => l.startsWith("stage")), log.join("\n"));
+  Object.assign(answer, { remaining: 0, done: [other.file], sideFile: false });
+  await b.fixes![1].run();
+  await tick();
+  await tick();
+  assert.ok(log.includes(`stage ${other.file},${CONFLICT.file}`), log.join("\n"));
+});
+
 test("refused under the file's unsaved changes and after the project changed; references follow", async () => {
   const dirty = app([CONFLICT], { remaining: 0, done: [], sideFile: true }, { unsaved: [CONFLICT.file] });
   const [p] = await mergeConflictsCheck(dirty.w3).run();

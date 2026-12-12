@@ -107,9 +107,16 @@ async function followReferences(w3: W3Api, root: string) {
   await finished(w3, root, r.settled);
 }
 
+/** By project root: the files settled in this merge and not staged yet (each settling reports only its own). */
+const settledFiles = new Map<string, Set<string>>();
+
 /** After a settling: the project's files read again; when nothing is open any more, the settled files to `git add`
  *  (Stage Files does it). */
 async function finished(w3: W3Api, root: string, r: Settled) {
+  // Kept before anything else: a settling answers with its own file only, and the last one has to stage them all.
+  const settled = settledFiles.get(root) ?? new Set<string>();
+  for (const f of r.done) settled.add(f);
+  settledFiles.set(root, settled);
   if (w3.workspace.project()?.root !== root) return;
   await w3.workspace.refresh();
   if (!r.done.length) return;
@@ -118,11 +125,14 @@ async function finished(w3: W3Api, root: string, r: Settled) {
     return;
   }
   // The fix is done when the file is written; the question stays up on its own (the Problems view runs the checks again).
-  void w3.window.showInfo(`Merge conflicts settled: git add ${r.done.join(", ")} to finish the merge.`, "Stage Files").then(async (pick) => {
+  const files = [...settled].sort();
+  void w3.window.showInfo(`Merge conflicts settled: git add ${files.join(", ")} to finish the merge.`, "Stage Files").then(async (pick) => {
+    // Answered either way, the list starts over: a later merge doesn't add this one's files again.
+    for (const f of files) settled.delete(f);
     if (pick !== "Stage Files" || w3.workspace.project()?.root !== root) return;
     try {
-      await w3.backend.invoke("merge_stage", { root, files: r.done });
-      void w3.window.showInfo(`Staged ${r.done.join(", ")}: commit to finish the merge.`);
+      await w3.backend.invoke("merge_stage", { root, files });
+      void w3.window.showInfo(`Staged ${files.join(", ")}: commit to finish the merge.`);
       await w3.commands.execute("w3.scm.refresh").catch(() => {});
     } catch (err) {
       void w3.window.showError(`Stage Files: ${errorText(err)}`);
