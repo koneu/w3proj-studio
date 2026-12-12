@@ -340,9 +340,10 @@ function tableEditor(w3: W3Api, el: HTMLElement, doc: EditorDocument): Promise<E
     },
     h("div.muted", { style: { fontSize: "11px", marginBottom: "2px" } }, `${t.locale ? localeTitle(t.locale) : "war3map.wts"}, string ${e.num}${st.has(e.num) ? "" : " (added to the table when saved)"}. Ctrl+Enter takes it, Escape leaves it; colour codes (|cffrrggbb … |r) and |n as text.`),
     e.input, live,
+    // Out of the Tab order: Tab leaves the editor and takes the text, as it leaves a field (Ctrl+Enter and Escape are the keys).
     h("div", { style: { marginTop: "4px", display: "flex", gap: "8px" } },
-      h("button.tt-apply", { onclick: () => { if (commitEditing()) render(); } }, "Apply"),
-      h("button.tt-cancel", { onclick: () => { editing = null; render(); } }, "Cancel")));
+      h("button.tt-apply", { tabindex: "-1", onclick: () => { if (commitEditing()) render(); } }, "Apply"),
+      h("button.tt-cancel", { tabindex: "-1", onclick: () => { editing = null; render(); } }, "Cancel")));
     return h("tr.tt-editor", {}, h("td", { colspan: String(cols), style: { whiteSpace: "normal" } }, panel));
   };
 
@@ -542,7 +543,8 @@ function tableEditor(w3: W3Api, el: HTMLElement, doc: EditorDocument): Promise<E
         if (written) void loadUsages();
       },
       // Another editor (or tool) saved a string table: read again in place; with typed texts, they stay on top.
-      reloadFile: async (path: string) => { if (path !== MAIN && !isLocaleWts(path)) return false; await reread(false); return true; },
+      // A text being typed in a cell stays (and with it the undo steps).
+      reloadFile: async (path: string) => { if (path !== MAIN && !isLocaleWts(path)) return false; await reread(editing !== null); return true; },
       mergeOutside: async () => { await reread(true); return true; },
       watchesPath: (key: string) => key === MAIN || isLocaleWts(key),
       viewState: () => ({ filter: filterKey, search, sort: sortKey, desc: descending }),

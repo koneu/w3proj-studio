@@ -3507,8 +3507,108 @@ async function packNoGameTables(page, found) {
   }
 }
 
+/** The Translation Table (builtin/translation-table): Add Language makes a German table (a byte copy of war3map.wts, on
+ *  the import list) and an empty French one; the table shows both with the game's names, the missing filter lists every
+ *  string for French and none for German; a German translation edited in place is a dirty tab, its save changes only that
+ *  string's bytes, and undo plus save gives the copy back byte for byte; the main text of a unit's name edited in the
+ *  table reaches an open Object Editor after the save; the usage column names the unit. Ends saved, editors closed. */
+async function translationTable(page, found) {
+  const fail = (what) => found.push(`translation table: ${what}`);
+  try {
+    const k = await heightKit(page, "Translations");
+    const mapDir = join(k.root, "map");
+    const wtsFile = join(mapDir, "war3map.wts"), deFile = join(mapDir, "_Locales", "deDE.w3mod", "war3map.wts"), frFile = join(mapDir, "_Locales", "frFR.w3mod", "war3map.wts");
+    const DOC = "w3:translations";
+    const base = existsSync(wtsFile) ? readFileSync(wtsFile, "utf8") : "";
+    const eol = base.includes("\r\n") || !base.includes("\n") ? "\r\n" : "\n";
+    const GOLD = "|cffffcc00Gold|r: <A000,DataA1>";
+    const main = `${base.replace(/(\r?\n)*$/, "")}${base.trim() ? `${eol}${eol}` : ""}STRING 900${eol}{${eol}TT Footman${eol}}${eol}${eol}STRING 901${eol}{${eol}${GOLD}${eol}}${eol}`;
+    await page.evaluate(`w3.workspace.writeText("map/war3map.wts", ${lit(main)})`);
+    const unit = JSON.parse(await k.tool("create_object", { kind: "units", base: "hfoo" })).id;
+    await k.tool("set_object_fields", { kind: "units", id: unit, changes: [{ field: "unam", value: "TRIGSTR_900" }] });
+    await k.save();
+    const mainCount = [...readFileSync(wtsFile, "utf8").matchAll(/STRING \d+/g)].length;
+
+    // Add Language: a copy and an empty table, each on the import list; a second German one is refused.
+    const added = await k.run("w3.translations.addLanguage", "deDE", "copy");
+    if (added) return fail(`Add Language deDE: ${added}`);
+    if (!existsSync(deFile) || !readDiskFile(deFile).equals(readDiskFile(wtsFile))) return fail("the German table isn't a byte copy of war3map.wts");
+    if ((await k.run("w3.translations.addLanguage", "frFR", "empty")) || !existsSync(frFile) || readDiskFile(frFile).length !== 0) return fail("Add Language frFR (empty) didn't make an empty table");
+    const again = await k.run("w3.translations.addLanguage", "deDE", "copy");
+    if (!/already/.test(again ?? "")) fail(`a second German table: ${lit(again)}`);
+    await settled(page);
+    const listed = (k.read("war3map.imp.json").files ?? []).map((f) => f.path);
+    for (const l of ["deDE", "frFR"]) if (!listed.includes(`_Locales\\${l}.w3mod\\war3map.wts`)) fail(`the ${l} table isn't on the import list: ${lit(listed)}`);
+    const deCopy = readFileSync(deFile, "utf8");
+
+    await page.evaluate(`void w3.commands.execute("w3.translations.open")`);
+    const row = (n) => `.tt-row[data-num="${n}"]`, cell = (l, n) => `td.tt-cell[data-table="${l}"][data-num="${n}"]`;
+    await until("the table's row of string 900", () => page.evaluate(`!!document.querySelector(${lit(row(900))})`), 30000);
+    const heads = await page.evaluate(`[...document.querySelectorAll(".tt-table thead th")].map((t) => t.textContent)`);
+    if (!heads.some((t) => t.includes("deDE · Deutsch")) || !heads.some((t) => t.includes("frFR · Français") && t.includes(`${mainCount} missing`))) fail(`the columns: ${lit(heads)}`);
+    // The usage column names the unit; 901 is unused.
+    if (!(await soon(() => page.evaluate(`(document.querySelector(${lit(`${row(900)} .tt-usage-open`)})?.textContent ?? "").includes(${lit(unit)})`), 30000))) {
+      fail(`the usage of string 900: ${lit(await page.evaluate(`document.querySelector(${lit(`${row(900)} .tt-usage`)})?.textContent`))}`);
+    }
+    if (!(await page.evaluate(`!!document.querySelector(${lit(`${row(901)} .tt-unused`)})`))) fail("string 901, used by nothing, isn't marked unused");
+
+    // The missing filter: every string for French, none for German.
+    const filter = (value) => page.evaluate(`(() => { const s = document.querySelector("select.tt-filter"); s.value = ${lit(value)}; s.dispatchEvent(new Event("change", { bubbles: true })); return document.querySelectorAll(".tt-row").length; })()`);
+    if ((await filter("missing:frFR")) !== mainCount) fail(`missing in frFR lists ${await page.evaluate(`document.querySelectorAll(".tt-row").length`)} rows, not ${mainCount}`);
+    if ((await filter("missing:deDE")) !== 0) fail("missing in deDE lists rows of a full copy");
+    await filter("all");
+
+    // A German translation edited in place: dirty, codes marked, saved as that string's bytes alone.
+    const GOLD_DE = "Gold: |cffffcc00Gold|r <A000,DataA2>";
+    await k.hands.click(cell("deDE", 901));
+    await until("the cell editor", () => page.evaluate(`!!document.querySelector("textarea.tt-input")`), 5000);
+    await retype(k.hands, "textarea.tt-input", GOLD_DE);
+    await until("the edit taken", () => page.evaluate(`!document.querySelector("textarea.tt-input") && w3.editors.isDirty(${lit(DOC)})`), 5000)
+      .catch(() => fail("the edited translation left the table saved or the editor open"));
+    if (!(await page.evaluate(`!!document.querySelector(${lit(`${cell("deDE", 901)} .tt-codes`)})`))) fail("a translation naming another level isn't marked 'codes differ'");
+    await k.save();
+    const deWant = deCopy.replace(GOLD, GOLD_DE);
+    if (readFileSync(deFile, "utf8") !== deWant) fail(`the German table after the edit isn't the copy with string 901 changed: ${lit(readFileSync(deFile, "utf8").slice(-200))}`);
+    if (await page.evaluate(`w3.editors.isDirty(${lit(DOC)})`)) fail("the table is unsaved after its save");
+    await page.evaluate(`w3.commands.execute("workbench.undo")`);
+    await settled(page);
+    if (!(await page.evaluate(`w3.editors.isDirty(${lit(DOC)})`))) fail("undo of a saved edit left the table saved");
+    if (!(await page.evaluate(`(document.querySelector(${lit(`${cell("deDE", 901)} .tt-text`)})?.textContent ?? "") === ${lit(GOLD)}`))) fail("undo didn't put the German text back in the cell");
+    await k.save();
+    // war3map.wts hasn't changed yet: the German table is its copy again, byte for byte.
+    if (!readDiskFile(deFile).equals(readDiskFile(wtsFile))) fail("undo and save didn't give the copy back byte for byte");
+
+    // The unit's name in war3map.wts, edited here: an open Object Editor follows the save.
+    const nameInput = ".obj-table .obj-value-cell input:not(.color-tools-picker)";
+    const showName = async () => {
+      await page.evaluate(`void w3.commands.execute("w3.objectEditor.open", "w3u", ${lit(unit)})`);
+      await until("the unit's fields", () => page.evaluate(`document.querySelectorAll(".obj-table .obj-value-cell").length > 0`), 30000);
+      if ((await page.evaluate(`document.querySelectorAll(${lit(nameInput)}).length`)) !== 1) await retype(k.hands, "input.obj-field-search", "unam");
+      await until("the name field", () => page.evaluate(`document.querySelectorAll(${lit(nameInput)}).length === 1`), 5000);
+      return page.evaluate(`document.querySelector(${lit(nameInput)}).value`);
+    };
+    if ((await showName()) !== "TT Footman") fail(`the Object Editor shows the name as ${lit(await page.evaluate(`document.querySelector(${lit(nameInput)})?.value`))} (control)`);
+    await page.evaluate(`void w3.editors.open(${lit(DOC)})`);
+    await until("the table in front", () => page.evaluate(`w3.editors.activePath() === ${lit(DOC)} && !!document.querySelector(${lit(cell("main", 900))})`), 10000);
+    await k.hands.click(cell("main", 900));
+    await until("the cell editor", () => page.evaluate(`!!document.querySelector("textarea.tt-input")`), 5000);
+    await retype(k.hands, "textarea.tt-input", "TT Renamed");
+    await until("the main text's edit taken", () => page.evaluate(`!document.querySelector("textarea.tt-input") && w3.editors.isDirty(${lit(DOC)})`), 5000)
+      .catch(() => fail("the edited main text left the table saved or the editor open"));
+    await k.save();
+    if (readFileSync(wtsFile, "utf8") !== main.replace("TT Footman", "TT Renamed")) fail("war3map.wts after the main text's edit isn't the file with string 900 changed");
+    let shown = "";
+    if (!(await soon(async () => (shown = await showName()) === "TT Renamed", 20000))) fail(`after the table's save the Object Editor shows the name as ${lit(shown)}`);
+    if (await page.evaluate(`w3.editors.isDirty("map/war3map.w3u.json")`)) fail("the Object Editor is unsaved after it followed the table's save");
+    await k.save();
+  } finally {
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+    await restoreWindow(page);
+  }
+}
+
 export { cliCheck, codePageChoice, codePageOtherEditors, codePageStrings, codePageTextEditor, dataSafety,
   derivedAfterDeletes, derivedSaveQueue, derivedSaveTaken, editDuringSave, fileCommandsOffMain, inOrderOffMain,
   mapInfoColorTools, mapInfoUndoKept, mapNumberTyping, mapPropertiesPriorities, mapSizeUi, moduleFunctions, moveTextsToTable, newMaps,
   oldLocalFiles, packAttributes, packLocaleTables, packNoGameTables, playerSyncRefused, realMapSave, rebuildCli,
-  startGoldPalette, stringsBeforeListing, stringsUnreadable, tabsBeforeListing, typedFieldSave };
+  startGoldPalette, stringsBeforeListing, stringsUnreadable, tabsBeforeListing, translationTable, typedFieldSave };

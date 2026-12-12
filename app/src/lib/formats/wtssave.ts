@@ -1,6 +1,6 @@
 // An editor's save of the string table its texts are in (war3map.wts, a campaign's war3campaign.wts): only the texts it
 // changed, onto the file as it is now (another editor or an AI tool may have saved strings meanwhile). Map Properties, Game
-// Settings and the Campaign Editor save with it. The Sound Editor, which adds strings too, has its own merge
+// Settings, the Campaign Editor and the Translation Table (every language's table too) save with it. The Sound Editor, which adds strings too, has its own merge
 // (DialogueStrings) with the same rule: a table that is gone or can't be read is never written over.
 
 import { errorText, isNotFoundError } from "../oserror";

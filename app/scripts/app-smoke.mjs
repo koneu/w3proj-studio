@@ -70,7 +70,7 @@ import { cliCheck, codePageChoice, codePageOtherEditors, codePageStrings, codePa
   derivedAfterDeletes, derivedSaveQueue, derivedSaveTaken, editDuringSave, fileCommandsOffMain, inOrderOffMain,
   mapInfoColorTools, mapInfoUndoKept, mapNumberTyping, mapPropertiesPriorities, mapSizeUi, moduleFunctions, moveTextsToTable, newMaps,
   oldLocalFiles, packAttributes, packLocaleTables, packNoGameTables, playerSyncRefused, realMapSave, rebuildCli,
-  startGoldPalette, stringsBeforeListing, stringsUnreadable, tabsBeforeListing, typedFieldSave } from "./smoke/map.mjs";
+  startGoldPalette, stringsBeforeListing, stringsUnreadable, tabsBeforeListing, translationTable, typedFieldSave } from "./smoke/map.mjs";
 import { mcpEditSwitch, mcpForestChain, mcpGuides, mcpLimits, mcpPlayerAndOpenGround, mcpReplaceSnap, mcpReplaceUnitsRoom, mcpStartMove, replaceUndoLife } from "./smoke/mcp.mjs";
 import { classicRefusal, contextLoss, drawCalls, glContextRestore, graphicsModes, modelViewerTextures,
   modelViewerTileset, shadowTextureOrder, terrainModelTexture, textureSizes } from "./smoke/models.mjs";
@@ -1169,6 +1169,7 @@ async function run() {
         tileTemplate,
         toggleGroups,
         toolbarNarrow,
+        translationTable,
         triggerCodeWarning,
         triggerFolders,
         triggerMultiSelect,
@@ -1390,6 +1391,7 @@ const CHECKS = [
   [wholeMapGround, "whole-map ground"],
   [packAttributes, "pack attributes"],
   [packLocaleTables, "pack locale tables"],
+  [translationTable, "translation table"],
   [destructableFlags, "destructable flags"],
   [areaLevels, "area levels"],
   [areaReplaceCt0, "area replace (custom tilesets 0)"],
