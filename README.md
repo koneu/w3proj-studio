@@ -713,6 +713,16 @@ w3proj replay LastReplay.w3g [--json]   # a replay of the current game (replay v
                                     # players (name, race, team, slot), actions and orders per player, chat with
                                     # times, and how much of it was read. --json: everything, each order's point too.
                                     # A replay holds orders, not where units were. The app's "Replay: Open…" draws them
+                                    # A NetEase replay (.nwg) reads the same; its map path names the map file by its MD5
+w3proj replay Replays/ --map MyMap/ [--map-name NAME]... [--any-map] [--json]
+                                    # a folder's replays (.w3g, .nwg) of the project's map, by the map's file name or
+                                    # the MD5/SHA-1 of its packed map (release output, test copy): expansions taken,
+                                    # first buildings. Other maps' replays are grouped by name; --map-name counts a
+                                    # group as this map. The app's "Replay: Open Folder…" (a button per group)
+w3proj replay convert in.nwg -o out.w3g [--map-path 'Maps\X.w3x' | --map MyMap/] [--force]
+                                    # a copy with another map path (data, blocks and checksums written again);
+                                    # --map: maps\<file name> of the map whose hash the replay names. Never writes the
+                                    # input. Whether the game plays the copy is not tested. App: "Replay: Convert…"
 
 # the installed game's own data (default install: C:\Program Files (x86)\Warcraft III)
 w3proj game info                               # build, locale, layer order

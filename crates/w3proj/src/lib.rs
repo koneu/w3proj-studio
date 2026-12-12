@@ -6,6 +6,7 @@ pub mod allies;
 pub mod atomic;
 pub mod codec;
 pub mod derived;
+pub mod digest;
 pub mod folder_codec;
 pub mod format;
 pub mod header;

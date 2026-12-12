@@ -884,6 +884,10 @@ impl Server {
             // The replays of a folder (w3proj replay <folder>), as the app's commands of these names answer them.
             "replay_folder_list" => to_json(w3proj::replay::folder_list(Path::new(arg(args, "folder")?))?),
             "replay_folder_read" => to_json(w3proj::replay::folder_read(Path::new(path()?))),
+            "replay_map_hashes" => {
+                let paths: Vec<String> = serde_json::from_value(args.get("paths").cloned().unwrap_or_default()).map_err(|e| format!("paths: {e}"))?;
+                to_json(w3proj::replay::map_hashes(&paths))
+            }
             "fs_list_tree" => to_json(backend::list_tree(Path::new(path()?))?),
             "fs_write_text" => {
                 let text = arg(args, "text")?;
