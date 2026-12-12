@@ -12,7 +12,9 @@
 //!   and actions as ordered lists, per ECA, nested ones in their blocks (`ecas`); a custom script's text is git's;
 //!   `variables.json` per variable (by name); `triggers.json`, `_category.json` and comments per field.
 //! - **The rest**: cameras (`war3map.w3c.json`) and sounds (`war3map.w3s.json`) per entry by name, map info
-//!   (`war3map.w3i.json`) per field, its players by number.
+//!   (`war3map.w3i.json`) per field, its players by number; a campaign's info (`war3campaign.w3f.json`) per field.
+//! - **Campaigns**: the campaign's own files (its `map/`: info, object data, `war3campaign.wts`) and each chapter map's
+//!   (`maps/<chapter>/map/…`) as a map's; a chapter's new numbers come from that chapter, its references follow in it.
 //! - **Order lists** (`order.txt`, the order of a list of entries): what one side added goes after the entry it
 //!   follows on that side; the order of the side that changed it; both sides changing it differently is a conflict.
 //!
@@ -116,6 +118,7 @@ pub enum FileKind {
     Cameras,
     Sounds,
     MapInfo,
+    CampaignInfo,
     Strings,
     TriggerRoot,
     Variables,
@@ -175,6 +178,7 @@ pub fn kind_of(rel: &str) -> Option<FileKind> {
         ["war3map.w3c.json"] => Some(FileKind::Cameras),
         ["war3map.w3s.json"] => Some(FileKind::Sounds),
         ["war3map.w3i.json"] => Some(FileKind::MapInfo),
+        ["war3campaign.w3f.json"] => Some(FileKind::CampaignInfo),
         ["war3map.wts"] | ["war3campaign.wts"] => Some(FileKind::Strings),
         ["triggers", "triggers.json"] => Some(FileKind::TriggerRoot),
         ["triggers", ..] if parts.len() >= 2 => match name {
@@ -441,6 +445,8 @@ fn top_rule(kind: FileKind) -> Field {
         FileKind::Cameras => Field::Fields(cameras),
         FileKind::Sounds => Field::Fields(sounds),
         FileKind::MapInfo => Field::Fields(map_info),
+        // Campaign info: per field; its chapters and map order (lists without an identity of their own) as a whole.
+        FileKind::CampaignInfo => Field::Fields(whole),
         // triggers.json: its root, counts and lists of ids field by field.
         FileKind::TriggerRoot => Field::Fields(fields),
         FileKind::Gui => Field::Fields(gui),
@@ -491,6 +497,14 @@ fn write_json(kind: FileKind, rel: &str, v: &Value) -> std::result::Result<Vec<u
             crate::trigger_layout::layout(v, "", true, &mut s);
             s.push('\n');
             s.into_bytes()
+        }
+        FileKind::CampaignInfo => {
+            // What pack makes of it: the campaign info's own codec has to take it.
+            let out = pretty();
+            let codecs = crate::codec::Registry::default();
+            let (name, codec) = codecs.for_project_path("war3campaign.w3f.json").ok_or("no codec reads campaign info")?;
+            codec.encode(&name, &out).map_err(|e| e.to_string())?;
+            out
         }
         _ => pretty(),
     };

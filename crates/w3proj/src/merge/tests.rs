@@ -567,6 +567,39 @@ fn terrain_json_subterrains_by_name() {
     assert_eq!(m.bytes, back.to_json().unwrap());
 }
 
+// ---- campaigns ----
+
+#[test]
+fn campaign_info_per_field_and_a_chapter_belongs_to_its_campaign() {
+    let mini = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/mini-campaign");
+    let base = std::fs::read_to_string(mini.join("map/war3campaign.w3f.json")).unwrap();
+    let path = "maps/../map/war3campaign.w3f.json";
+    let m = run(path, &base, &base.replace("\"the tests\"", "\"ours\""), &base.replace("\"A campaign for tests.\"", "\"theirs\""));
+    assert!(m.conflicts.is_empty());
+    assert_eq!(text(&m), base.replace("\"the tests\"", "\"ours\"").replace("\"A campaign for tests.\"", "\"theirs\""));
+    // Its chapters are one entry.
+    let m = run(path, &base, &base.replace("\"First Steps\"", "\"A\""), &base.replace("\"First Steps\"", "\"B\""));
+    assert_eq!(ids(&m), ["chapters"]);
+    // A merge its codec wouldn't take (a field of another type): the whole file, ours kept.
+    let m = run(path, &base, &base.replace("\"the tests\"", "\"ours\""), &base.replace("\"fogDensity\": 0.5", "\"fogDensity\": \"thick\""));
+    assert_eq!(ids(&m), [WHOLE]);
+
+    let dir = std::env::temp_dir().join(format!("w3proj-merge-campaign-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let chapter = dir.join("maps/One.w3x");
+    std::fs::create_dir_all(chapter.join("map/terrain")).unwrap();
+    std::fs::write(dir.join("w3proj.toml"), "format = 1\n").unwrap();
+    std::fs::write(chapter.join("w3proj.toml"), "format = 1\n").unwrap();
+    assert_eq!(side::project_root(&chapter.join("map/terrain")), dir);
+    assert_eq!(side::project_root(&chapter), dir);
+    // A map project in a folder called maps, without a campaign above: its own.
+    std::fs::remove_file(dir.join("w3proj.toml")).unwrap();
+    assert_eq!(side::project_root(&chapter), chapter);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(side::chapter_of("maps/One.w3x/map/war3map.wts"), Some("One.w3x"));
+    assert_eq!((side::chapter_of("map/war3campaign.wts"), side::chapter_of("maps/x"), side::chapter_of("maps//map/a")), (None, None, None));
+}
+
 // ---- what isn't merged here ----
 
 #[test]

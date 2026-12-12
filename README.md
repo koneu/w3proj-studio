@@ -390,7 +390,10 @@ A real conflict (both changed the same entry, one deleted what the other changed
 leaves a valid file with this branch's version and lists the entry in `build/merge-conflicts.json`: the Problems view
 shows each with Take Current / Take Incoming, `w3proj merge-conflicts MyMap/ --settle FILE#ID --theirs` does the same;
 when none is left the file goes and the settled files can be staged (Stage Files, `--stage`). Files the driver
-doesn't know (and a file it can't read) are merged as git would.
+doesn't know (and a file it can't read) are merged as git would. In a campaign the block names the campaign's own files
+(campaign info per field, its object data and strings) and each chapter map's (`maps/<chapter>/map/…`), so run the
+set-up again after adding a chapter; a chapter's new numbers come from that chapter, its references follow only in its
+files, and the conflict list (one, the campaign's `build/merge-conflicts.json`) names the chapter.
 
 **New Subterrain…**, **Resize Subterrain…**, **Rename Subterrain…** and **Join Subterrains…** (palette, the
 Subterrains view; `w3proj terrain relayout --rect NAME[=OLD+OLD]:x,y,w,h …`) change the rectangles without changing the

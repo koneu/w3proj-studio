@@ -15,6 +15,8 @@ export interface MergeSetup { action: "installed" | "updated" | "removed" | "non
 export interface MergeEntry {
   /** From the project's root. */
   file: string;
+  /** The campaign's chapter the file is in (its folder under maps/); absent for the project's own files. */
+  chapter?: string;
   kind: "conflict" | "renumbered";
   id: string;
   label: string;
@@ -68,9 +70,10 @@ function entryProblem(w3: W3Api, root: string, e: MergeEntry): Problem {
       { label: "Take Incoming", title: "Take the merged branch's version of the entry into the file; the conflict goes from the list", run: () => settle(w3, root, e, "theirs") },
     ]
     : [{ label: "Update References", title: "Point what the merged branch changed (triggers, scripts, object data) at the new number; left alone where this branch refers to the old one in the same file", run: () => followReferences(w3, root) }];
+  const where = e.chapter ? `chapter ${e.chapter}, ` : "";
   return {
     severity: "error",
-    message: e.kind === "conflict" ? `${e.label}: ${e.reason} (current: ${e.ours}; incoming: ${e.theirs})` : `${e.label}: ${e.reason}`,
+    message: e.kind === "conflict" ? `${where}${e.label}: ${e.reason} (current: ${e.ours}; incoming: ${e.theirs})` : `${where}${e.label}: ${e.reason}`,
     location: e.file,
     about: `${e.file}#${e.id}`,
     reveal: { command: "w3.text.revealLine", args: [e.file, 1] },

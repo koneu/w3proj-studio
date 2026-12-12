@@ -342,6 +342,161 @@ fn one_action_both_sides_changed_is_one_conflict() {
     ok(git(&root, &["commit", "--no-edit"]), "commit the merge");
 }
 
+// ---- a campaign ----
+
+/// A repository holding a made-up campaign at `proj/`: its own info (two chapters), object data and string table, and
+/// two chapter maps (`maps/One.w3x`, `maps/Two.w3x`: the mini map, triggers as folders), committed with the driver
+/// set up.
+fn campaign_repo(name: &str) -> (TestDir, PathBuf, PathBuf) {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("merge-driver-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
+    let src = dir.join("src");
+    fs::create_dir_all(src.join("map")).unwrap();
+    fs::copy(fixtures.join("mini-campaign/w3proj.toml"), src.join("w3proj.toml")).unwrap();
+    fs::copy(fixtures.join("mini-campaign/map/war3campaign.w3u.json"), src.join("map/war3campaign.w3u.json")).unwrap();
+    let mut info = json(&fixtures.join("mini-campaign/map/war3campaign.w3f.json"));
+    let chapter = |n: &str, title: &str| serde_json::json!({"flags": 1, "chapter": n, "title": title, "map": format!("{title}.w3x")});
+    info["chapters"] = serde_json::json!([chapter("Chapter One", "One"), chapter("Chapter Two", "Two")]);
+    info["mapOrder"] = serde_json::json!([{"unknown": "", "map": "One.w3x"}, {"unknown": "", "map": "Two.w3x"}]);
+    write_json(&src.join("map/war3campaign.w3f.json"), &info);
+    fs::write(src.join("map/war3campaign.wts"), "STRING 1\n{\nCampaign one\n}\n\nSTRING 2\n{\nCampaign two\n}\n").unwrap();
+    for c in ["One.w3x", "Two.w3x"] {
+        copy_dir(&fixtures.join("mini-map"), &src.join("maps").join(c));
+    }
+    let w3n = dir.join("camp.w3n");
+    ok(w3proj(&["pack", &src.to_string_lossy(), "-o", &w3n.to_string_lossy()], &dir), "pack the campaign");
+    let root = dir.join("repo");
+    let proj = root.join("proj");
+    ok(w3proj(&["unpack", &w3n.to_string_lossy(), &proj.to_string_lossy()], &dir), "unpack it");
+    for c in ["One.w3x", "Two.w3x"] {
+        let chapter = proj.join("maps").join(c);
+        assert!(chapter.join("w3proj.toml").is_file(), "{c} became a project");
+        let _ = fs::remove_file(chapter.join("map/war3map.wtg"));
+        let _ = fs::remove_file(chapter.join("map/war3map.wct"));
+        copy_dir(&fixtures.join("mini-map/map/triggers"), &chapter.join("map/triggers"));
+    }
+    assert!(proj.join("map/objects/units/custom/h000.json").is_file(), "the campaign's object data in folders");
+    ok(git(&root, &["init", "-q", "-b", "master"]), "git init");
+    ok(git(&root, &["add", "-A"]), "git add");
+    ok(git(&root, &["commit", "-qm", "base"]), "commit");
+    let o = ok(w3proj(&["git-setup", "proj"], &root), "git-setup");
+    assert!(said(&o).contains("installed") && said(&o).contains("2 chapter map(s)"), "{}", said(&o));
+    ok(git(&root, &["add", "-A"]), "git add");
+    ok(git(&root, &["commit", "-qm", "merge driver"]), "commit");
+    (TestDir(dir), root, proj)
+}
+
+/// git's `merge` attribute of a path in the repository.
+fn merge_attr(root: &Path, path: &str) -> String {
+    let o = ok(git(root, &["check-attr", "merge", "--", path]), "check-attr");
+    String::from_utf8_lossy(&o.stdout).trim().rsplit(": ").next().unwrap_or("").to_string()
+}
+
+#[test]
+fn a_campaigns_chapters_and_own_files_merge_by_entry() {
+    if !have_git() {
+        return;
+    }
+    let (_dir, root, proj) = campaign_repo("campaign");
+    // The set-up names the campaign's files and each chapter's.
+    for p in ["proj/map/war3campaign.w3f.json", "proj/map/war3campaign.wts", "proj/map/objects/units/custom/h000.json", "proj/maps/One.w3x/map/objects/units/original/hfoo.json", "proj/maps/Two.w3x/map/triggers/Foo_Setup/Foo_Init.gui.json", "proj/maps/Two.w3x/map/terrain/main/units.json"] {
+        assert_eq!(merge_attr(&root, p), "w3proj", "{p}");
+    }
+    assert_eq!(merge_attr(&root, "proj/maps/One.w3x/map/war3map.j"), "unspecified", "control: a script stays git's");
+    let (base_code, base_rows) = check(&proj);
+    let (one, two) = (proj.join("maps/One.w3x"), proj.join("maps/Two.w3x"));
+    // Theirs: chapter One's footman, chapter Two's trigger, the campaign's author, peasant name and string 1.
+    branch(&root, "theirs", "master");
+    edit(&one.join("map/objects/units/original/hfoo.json"), "ground,enemies", "ground,enemies,neutral");
+    edit(&two.join("map/triggers/Foo_Setup/Foo_Init.gui.json"), "\"name\": \"Foo Init\"", "\"name\": \"Foo Init Renamed\"");
+    edit(&proj.join("map/war3campaign.w3f.json"), "\"author\": \"the tests\"", "\"author\": \"theirs\"");
+    edit(&proj.join("map/objects/units/custom/h000.json"), "Campaign Peasant", "Campaign Peasant Theirs");
+    edit(&proj.join("map/war3campaign.wts"), "Campaign one", "Campaign one theirs");
+    commit(&root, "theirs");
+    // Ours: chapter One's ability (another object of the same chapter), the campaign's description and string 2.
+    branch(&root, "ours", "master");
+    edit(&one.join("map/objects/abilities/original/AHbz~c.json"), "\"value\": 8", "\"value\": 9");
+    edit(&proj.join("map/war3campaign.w3f.json"), "\"description\": \"A campaign for tests.\"", "\"description\": \"ours\"");
+    edit(&proj.join("map/war3campaign.wts"), "Campaign two", "Campaign two ours");
+    commit(&root, "ours");
+    let merged = git(&root, &["merge", "--no-edit", "theirs"]);
+    assert!(merged.status.success(), "the merge conflicted: {}", said(&merged));
+    assert!(fs::read_to_string(one.join("map/objects/units/original/hfoo.json")).unwrap().contains("ground,enemies,neutral"));
+    assert!(fs::read_to_string(one.join("map/objects/abilities/original/AHbz~c.json")).unwrap().contains("\"value\": 9"));
+    assert!(fs::read_to_string(two.join("map/triggers/Foo_Setup/Foo_Init.gui.json")).unwrap().contains("Foo Init Renamed"));
+    let info = json(&proj.join("map/war3campaign.w3f.json"));
+    assert_eq!((info["author"].as_str(), info["description"].as_str()), (Some("theirs"), Some("ours")));
+    assert!(fs::read_to_string(proj.join("map/objects/units/custom/h000.json")).unwrap().contains("Campaign Peasant Theirs"));
+    let wts = fs::read_to_string(proj.join("map/war3campaign.wts")).unwrap();
+    assert!(wts.contains("Campaign one theirs") && wts.contains("Campaign two ours"), "{wts}");
+    assert!(!proj.join("build/merge-conflicts.json").exists());
+    assert_eq!(check(&proj), (base_code, base_rows), "w3proj check of the merge");
+    let out = root.join("merged.w3n");
+    ok(w3proj(&["pack", "proj", "-o", &out.to_string_lossy(), "--force-stale", "--keep-objects"], &root), "pack the merge");
+    // A chapter added later: set up again, its files are named too.
+    copy_dir(&two, &proj.join("maps/Three.w3x"));
+    assert_eq!(merge_attr(&root, "proj/maps/Three.w3x/map/war3map.w3i.json"), "unspecified");
+    let o = ok(w3proj(&["git-setup", "proj"], &root), "git-setup again");
+    assert!(said(&o).contains("updated") && said(&o).contains("3 chapter map(s)"), "{}", said(&o));
+    assert_eq!(merge_attr(&root, "proj/maps/Three.w3x/map/war3map.w3i.json"), "w3proj");
+    let attrs = fs::read_to_string(proj.join(".gitattributes")).unwrap();
+    assert_eq!(attrs.matches(">>> w3proj merge driver: begin").count(), 1, "{attrs}");
+}
+
+#[test]
+fn a_chapters_conflict_and_renumbering_stay_in_the_chapter() {
+    if !have_git() {
+        return;
+    }
+    let (_dir, root, proj) = campaign_repo("campaign-conflict");
+    let (one, two) = (proj.join("maps/One.w3x"), proj.join("maps/Two.w3x"));
+    let hfoo2 = two.join("map/objects/units/original/hfoo.json");
+    let (trig1, trig2) = (one.join("map/triggers/Foo_Setup/Foo_Init.gui.json"), two.join("map/triggers/Foo_Setup/Foo_Init.gui.json"));
+    let hello = "{\"type\":3,\"value\":\"\\\"hello\\\"\"}";
+    let unit = "{\"type\":1,\"value\":\"gg_unit_hfoo_10000\"}";
+    // Theirs: chapter Two's attack targets; a unit 10000 in chapter One, which One's trigger names; Two's trigger names
+    // that number too (Two's own object: not One's to follow).
+    branch(&root, "theirs", "master");
+    edit(&hfoo2, "ground,enemies", "air");
+    add_unit(&one, 10000, 300.0);
+    edit(&trig1, hello, unit);
+    edit(&trig2, hello, unit);
+    commit(&root, "theirs");
+    branch(&root, "ours", "master");
+    edit(&hfoo2, "ground,enemies", "ground");
+    add_unit(&one, 10000, 100.0);
+    commit(&root, "ours");
+    let merged = git(&root, &["merge", "--no-edit", "theirs"]);
+    assert!(!merged.status.success(), "a conflict stops the merge: {}", said(&merged));
+    // One side file, the campaign's, naming each chapter's file; no chapter has one of its own.
+    assert!(!two.join("build/merge-conflicts.json").exists() && !one.join("build/merge-conflicts.json").exists());
+    let side = json(&proj.join("build/merge-conflicts.json"));
+    assert_eq!(side["files"]["maps/Two.w3x/map/objects/units/original/hfoo.json"]["conflicts"][0]["id"], "data/mods/ua1p", "{side}");
+    assert_eq!(side["files"]["maps/One.w3x/map/terrain/main/units.json"]["renumbered"][0]["to"], 10001, "{side}");
+    let listed = w3proj(&["merge-conflicts", "proj", "--json"], &root);
+    let entries: Value = serde_json::from_slice(&listed.stdout).unwrap_or_else(|e| panic!("{e}: {}", said(&listed)));
+    let chapters: Vec<(&str, &str)> = entries.as_array().unwrap().iter().map(|e| (e["chapter"].as_str().unwrap_or("-"), e["kind"].as_str().unwrap())).collect();
+    assert_eq!(chapters, [("One.w3x", "renumbered"), ("Two.w3x", "conflict")]);
+    // The chapter's own numbers: 10001 is free in One.
+    let doc = json(&one.join("map/terrain/main/units.json"));
+    let placed: Vec<i64> = doc["units"].as_array().unwrap().iter().map(|u| u["editorId"].as_i64().unwrap()).collect();
+    assert_eq!(placed, [2, 10000, 10001]);
+    // References follow in chapter One only.
+    let followed = w3proj(&["merge-conflicts", "proj", "--references", "--stage"], &root);
+    assert_eq!(followed.status.code(), Some(1), "chapter Two's conflict is still open: {}", said(&followed));
+    let (t1, t2) = (fs::read_to_string(&trig1).unwrap(), fs::read_to_string(&trig2).unwrap());
+    assert!(t1.contains("gg_unit_hfoo_10001") && !t1.contains("gg_unit_hfoo_10000"), "{t1}");
+    assert!(t2.contains("gg_unit_hfoo_10000") && !t2.contains("gg_unit_hfoo_10001"), "another chapter's reference is its own: {t2}");
+    ok(w3proj(&["merge-conflicts", "proj", "--settle", "maps/Two.w3x/map/objects/units/original/hfoo.json", "--theirs", "--stage"], &root), "settle");
+    assert!(fs::read_to_string(&hfoo2).unwrap().contains("\"value\": \"air\""));
+    assert!(!proj.join("build/merge-conflicts.json").exists());
+    ok(git(&root, &["add", "-A", "proj"]), "add");
+    ok(git(&root, &["commit", "--no-edit"]), "commit the merge");
+    ok(w3proj(&["terrain", "check", "proj/maps/One.w3x"], &root), "no creation number twice in chapter One");
+}
+
 #[test]
 fn a_number_both_sides_placed_is_renumbered_and_its_references_follow() {
     if !have_git() {
