@@ -127,6 +127,33 @@ fn a_map_lists_its_unlisted_language_tables_only_when_asked() {
     assert_eq!(entries(&file(&all, "war3map.imp")).len(), 3);
 }
 
+/// Blizzard's maps unpack each language's table as one file whose name escapes the archive name's `/`
+/// (`map/_Locales%2FdeDE.w3mod%2Fwar3map.wts`): pack packs it under that archive name, and lists it as it lists a folder
+/// one; a list naming it with `\` counts as naming it.
+#[test]
+fn a_table_unpacked_as_one_escaped_file_is_listed_as_a_folder_one_is() {
+    let dir = scratch("escaped");
+    let project = dir.join("mini");
+    copy_dir(&fixtures().join("mini-map"), &project);
+    let table = "STRING 1\r\n{\r\nDeutsch\r\n}\r\n";
+    put(&project.join("map/_Locales%2FdeDE.w3mod%2Fwar3map.wts"), table);
+    put(&project.join("map/_Locales/frFR.w3mod/war3map.wts"), "STRING 1\r\n{\r\nFrançais\r\n}\r\n");
+    let out = dir.join("escaped.w3x");
+    let r = pack(&project, &out, LISTED);
+    assert_eq!(r.listed_locale_tables, ["war3map.imp: _Locales/deDE.w3mod/war3map.wts", "war3map.imp: _Locales\\frFR.w3mod\\war3map.wts"]);
+    assert_eq!(file(&out, "_Locales/deDE.w3mod/war3map.wts"), table.as_bytes(), "packed byte for byte under its archive name");
+    // Listed already (with `\`): not listed twice.
+    let imp_json = project.join("map/war3map.imp.json");
+    let listed = fs::read_to_string(&imp_json).unwrap().replace(
+        "\"path\": \"war3mapImported\\\\listed.txt\"\n    }",
+        "\"path\": \"war3mapImported\\\\listed.txt\"\n    },\n    {\n      \"flags\": 13,\n      \"path\": \"_Locales\\\\deDE.w3mod\\\\war3map.wts\"\n    }",
+    );
+    assert_ne!(listed, fs::read_to_string(&imp_json).unwrap(), "control: the German entry went in");
+    fs::write(&imp_json, &listed).unwrap();
+    let r = pack(&project, &out, LISTED);
+    assert_eq!(r.listed_locale_tables, ["war3map.imp: _Locales\\frFR.w3mod\\war3map.wts"]);
+}
+
 #[test]
 fn a_missing_list_is_made_and_one_that_cant_be_read_whole_is_left_with_a_warning() {
     let dir = scratch("lists");

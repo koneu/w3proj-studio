@@ -56,8 +56,6 @@ import type { Eca, Param, TriggerFile } from "../triggers/wtg";
 /** A trigger parameter typed in as text (wtg parameter type 3). */
 const LITERAL = 3;
 
-export { LOCALE_WTS } from "./localewts";
-
 /** The object fields whose literal texts move. */
 export const MOVED_FIELDS: ReadonlySet<string> = new Set([
   // Units and items.

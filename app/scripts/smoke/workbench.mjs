@@ -3630,14 +3630,18 @@ async function niceToHaves(page, found) {
     // ---- Adjust Map String IDs and the languages' tables (_Locales): they follow, their own numbers aren't given away ---
     // A German table (LF, no BOM) with string 1 and a German-only 40, a French one (CRLF) with none of the moved numbers.
     // 1 onto 40 is refused, nothing written; 1 onto 41 renumbers war3map.wts and the German table (its header's digits
-    // only), leaves the French one byte for byte, and one undo puts all of it back.
-    if (existsSync(join(mapDir, "_Locales"))) fail("the map has languages' tables of its own: the _Locales step would change them (control)");
+    // only), leaves the French one byte for byte, and one undo puts all of it back. An Italian table is one file whose
+    // name escapes the archive name's `/` (map/_Locales%2FitIT.w3mod%2Fwar3map.wts, as Blizzard's maps unpack theirs):
+    // its own 42 isn't given away either, and its 1 follows to 41 as the German one does.
+    const itFile = join(mapDir, "_Locales%2FitIT.w3mod%2Fwar3map.wts");
+    if (existsSync(join(mapDir, "_Locales")) || existsSync(itFile)) fail("the map has languages' tables of its own: the _Locales step would change them (control)");
     else {
       const deFile = join(mapDir, "_Locales", "deDE.w3mod", "war3map.wts"), frFile = join(mapDir, "_Locales", "frFR.w3mod", "war3map.wts");
       const de = "STRING 1\n{\nDeutsch eins\n}\n\nSTRING 40\n{\nnur deutsch\n}\n", fr = "STRING 2\r\n{\r\nFrançais deux\r\n}\r\n";
+      const it = "STRING 1\r\n{\r\nItaliano uno\r\n}\r\n\r\nSTRING 42\r\n{\r\nsolo italiano\r\n}\r\n";
       try {
         if (!/STRING 0*1\r?\n/.test(readFileSync(join(mapDir, "war3map.wts"), "utf8"))) fail("war3map.wts has no string 1 for the languages' step (control)");
-        for (const [f, t] of [[deFile, de], [frFile, fr]]) { mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, t); }
+        for (const [f, t] of [[deFile, de], [frFile, fr], [itFile, it]]) { mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, t); }
         await page.evaluate(`w3.workspace.refresh()`);
         await settled(page);
         // A language's raw map file that refers to a string (the game reads it in place of the map's) can't be renumbered:
@@ -3657,18 +3661,23 @@ async function niceToHaves(page, found) {
         const onGerman = await run("w3.triggers.adjustStringIds", [[1, 40]]);
         if (!/String 40 is in map\/_Locales\/deDE\.w3mod\/war3map\.wts but not in war3map\.wts/.test(onGerman.e ?? "")) fail(`Adjust onto a German-only number: ${lit(onGerman)}`);
         for (const [f, h] of snapshot(mapDir)) if (held.get(f) !== h) fail(`the refused Adjust onto a German-only number changed ${f}`);
+        const onItalian = await run("w3.triggers.adjustStringIds", [[1, 42]]);
+        if (!/String 42 is in map\/_Locales%2FitIT\.w3mod%2Fwar3map\.wts but not in war3map\.wts/.test(onItalian.e ?? "")) fail(`Adjust onto a number only the escaped Italian table has: ${lit(onItalian)}`);
+        for (const [f, h] of snapshot(mapDir)) if (held.get(f) !== h) fail(`the refused Adjust onto an Italian-only number changed ${f}`);
         const moved = await run("w3.triggers.adjustStringIds", [[1, 41]]);
         if (moved.e || moved.r !== 1) fail(`Adjust Map String IDs with languages' tables: ${moved.e ?? JSON.stringify(moved.r)}`);
         await settled(page);
         const main = readFileSync(join(mapDir, "war3map.wts"), "utf8");
         if (!/STRING 0*41\r?\n/.test(main) || /STRING 0*1\r?\n/.test(main)) fail("Adjust didn't move war3map.wts's string 1 to 41 (control)");
         if (readFileSync(deFile, "utf8") !== de.replace("STRING 1\n", "STRING 41\n")) fail(`the German table after Adjust: ${lit(readFileSync(deFile, "utf8"))}`);
+        if (readFileSync(itFile, "utf8") !== it.replace("STRING 1\r\n", "STRING 41\r\n")) fail(`the escaped Italian table after Adjust: ${lit(readFileSync(itFile, "utf8"))}`);
         if (readFileSync(frFile, "utf8") !== fr) fail("Adjust changed the French table, which has none of the moved numbers");
         await page.evaluate(`w3.commands.execute("w3.mcp.undo")`);
         await settled(page);
         for (const [f, h] of snapshot(mapDir)) if (held.get(f) !== h) fail(`the undo of Adjust with languages' tables left ${f} changed`);
       } finally {
         rmSync(join(mapDir, "_Locales"), { recursive: true, force: true });
+        rmSync(itFile, { force: true });
         await page.evaluate(`w3.workspace.refresh()`);
         await settled(page);
       }
