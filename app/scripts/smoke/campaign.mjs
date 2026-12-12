@@ -925,7 +925,7 @@ async function chapterObjects(page, found) {
       if (made === "c001") fail("create_object in the chapter took the campaign's id");
       await tool("create_script_trigger", { name: "Uses It", script: `function Trig_Uses_It_Actions takes nothing returns nothing\n  call CreateUnit( Player(0), '${made}', 0, 0, 0 )\nendfunction\n` });
       const said = await tool("delete_object", { kind: "units", id: made }).catch((e) => e.message);
-      if (!/custom script of Uses It/.test(said)) fail(`delete_object of an object a script names said: ${said}`);
+      if (!/is used 1 time.*Uses It/.test(said)) fail(`delete_object of an object a script names said: ${said}`);
       if (readFileSync(join(camp, "map", "war3campaign.w3u.json"), "utf8") !== campaignBefore) fail("the MCP tools in the chapter changed war3campaign.w3u");
       for (let i = 0; i < 3; i++) await tool("undo_last_edit").catch((e) => fail(`undo_last_edit (${i + 1} of 3) in the chapter: ${e.message}`));
       const left = JSON.parse(await tool("list_objects", { kind: "units" }).catch(() => JSON.stringify({ error: "list_objects failed" })));

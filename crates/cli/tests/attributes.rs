@@ -219,8 +219,8 @@ fn pack_with_attributes_writes_a_crc_per_block_and_the_same_bytes_twice() {
 
     // pack -> unpack -> verify, and the unpacked project is the same as one unpacked from the map without it.
     let (p1, p2) = (dir.join("project-with"), dir.join("project-without"));
-    ok(&["unpack", s(&a), s(&p1), "--game", "none"]);
-    ok(&["unpack", s(&plain), s(&p2), "--game", "none"]);
+    ok(&["unpack", s(&a), s(&p1), "--game", "none", "--no-source-record"]);
+    ok(&["unpack", s(&plain), s(&p2), "--game", "none", "--no-source-record"]);
     assert!(files(&p1) == files(&p2), "unpacking the map with (attributes) gave other project files");
     let out = ok(&["verify", s(&a), "--game", "none"]);
     assert!(out.contains("1 ok"), "{out}");

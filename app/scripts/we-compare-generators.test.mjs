@@ -53,7 +53,7 @@ function runAsync(script, args, cwd) {
  *  w3proj.toml without its hash table size: that is how the archive was laid out (the committed maps were saved by the
  *  World Editor, whose tables are bigger), not what the map holds. */
 function unpacked(cli, map, into) {
-  const r = spawnSync(cli, ["unpack", map, into, "--game", "none"], { encoding: "utf8" });
+  const r = spawnSync(cli, ["unpack", map, into, "--game", "none", "--no-source-record"], { encoding: "utf8" });
   assert.equal(r.status, 0, `unpack ${map}: ${r.stderr}`);
   const files = {};
   const walk = (d, prefix) => {

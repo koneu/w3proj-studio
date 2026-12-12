@@ -1829,7 +1829,10 @@ async function syncSafety(page, found) {
     await soon(async () => (await page.evaluate(`w3.editors.activePath()`)) === "map/war3map.j", 20000);
     if ((await page.evaluate(`w3.editors.activePath()`)) !== "map/war3map.j") fail(`after the sync the active tab is ${await page.evaluate(`w3.editors.activePath()`)}, not the script open before it`);
     if (existsSync(added)) fail("the sync the user agreed to didn't remove the added file");
-    if (read(manifestPath) !== manifest) fail(`the sync changed w3proj.toml: ${lit(read(manifestPath))}`);
+    // The sync records the map file it read (`[[replay.maps]]`, appended); the rest is the user's, untouched.
+    const [kept, recorded] = read(manifestPath).split(/\n\[\[replay\.maps\]\]\n/);
+    if (kept.trimEnd() !== manifest.trimEnd()) fail(`the sync changed w3proj.toml: ${lit(read(manifestPath))}`);
+    if (!/^from = "import"$/m.test(recorded ?? "")) fail(`the sync recorded no map file in w3proj.toml: ${lit(read(manifestPath))}`);
     if (unix) {
       if (read(stray) !== "an older version's") fail("the sync deleted a file with a backslash in its name");
       await until("the stray question after the sync", async () => (await page.evaluate(`window.__warned.some((m) => m.includes("left by an older version on Linux"))`)), 20000)

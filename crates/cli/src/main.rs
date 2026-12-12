@@ -525,6 +525,11 @@ enum Cmd {
         /// there). Without it such a sync writes nothing and lists them.
         #[arg(long)]
         allow_deletes: bool,
+        /// Don't write the map file's identity (its hashes, name and date) into w3proj.toml `[[replay.maps]]`. With
+        /// it, two unpacks of maps with the same content give the same project; replays of the map file are then
+        /// counted only once it is recorded another way.
+        #[arg(long)]
+        no_source_record: bool,
         /// Game install folder: its TriggerData.txt reads the triggers (war3map.wtg and war3map.wct
         /// go into map/triggers/, one file per trigger; without it they stay raw), its file names
         /// are tried when a map's names are missing (protected maps, files replacing the game's).
@@ -1251,6 +1256,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             project,
             allow_incomplete,
             allow_deletes,
+            no_source_record,
             game,
             trigger_data,
         } => {
@@ -1262,7 +1268,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 refuse_deletes: !allow_deletes,
                 replaces: None,
                 overwrite_mdl_headers: false,
-                record_source: true,
+                record_source: !no_source_record,
             };
             let codecs = with_trigger_data(Registry::for_project(&project, &extra)?, &game, &trigger_data);
             let report = match w3proj::unpack(&map, &project, &codecs, &opts) {
