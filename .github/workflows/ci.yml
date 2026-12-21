@@ -14,6 +14,7 @@ on:
 
 jobs:
   # Did anything but documentation change? A push or pull request that only touches docs/, *.md files or LICENSE
+  # (but not docs/schemas/, the MCP guides or a crate's test files, which tests read)
   # skips the Windows, Linux and self-hosted jobs and runs the small `docs` job instead. Anything it can't tell
   # (a new branch, a forced push, a fork's commits, 300 files or more, a manual start) counts as code.
   changes:
@@ -33,7 +34,9 @@ jobs:
           if [[ "$EVENT" != workflow_dispatch && -n "$BASE" && ! "$BASE" =~ ^0+$ ]]; then
             if files=$(gh api "repos/$REPO/compare/$BASE...$HEAD" --jq '.files[].filename') && [[ -n "$files" ]] && (( $(wc -l <<<"$files") < 300 )); then
               echo "$files"
-              if ! grep -qvE '^docs/|^LICENSE$|\.md$' <<<"$files"; then code=false; fi
+              # Text the app ships or a test reads is code: the MCP guides, the schemas, a CLI test's fixture.
+              if ! grep -qE '^docs/schemas/|^app/src/.*/guides/|^crates/.*/tests/' <<<"$files" \
+                && ! grep -qvE '^docs/|^LICENSE$|\.md$' <<<"$files"; then code=false; fi
             fi
           fi
           echo "code=$code" | tee -a "$GITHUB_OUTPUT"
