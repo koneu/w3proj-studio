@@ -14,7 +14,8 @@
 //! renumbered): in the files the merged branch changed since the merge base (MERGE_HEAD, CHERRY_PICK_HEAD, REBASE_HEAD
 //! or REVERT_HEAD against HEAD) every reference to the old number points at the new one, unless the current branch's
 //! version of that file refers to the old number too (then it can't be told whose object is meant: left as it is and
-//! said). In a campaign, a chapter's renumbered entry's references follow in that chapter's files only
+//! said). A file with open conflicts whose incoming side refers to the old number is left until they are settled, and
+//! the entry stays listed until then. In a campaign, a chapter's renumbered entry's references follow in that chapter's files only
 //! (`maps/<chapter>/…`); the campaign's own in its own files (a chapter's file naming the old string number is said).
 //! The block names the campaign's chapters one by one, so set-up runs again after a chapter was added.
 
@@ -263,6 +264,11 @@ fn incoming(project: &Path) -> CmdResult<Option<String>> {
     Ok(None)
 }
 
+/// How often a file's bytes refer to a renumbered entry's old number (a region's: by units' waygates).
+fn refers(bytes: &[u8], r: &merge::Renumbered) -> usize {
+    if r.kind == RefKind::Region { merge::waygates(bytes, r, false).map_or(0, |(n, _)| n) } else { merge::references(bytes, r).len() }
+}
+
 /// Points the references of every renumbered entry at its new number (see the module), and takes the entries whose
 /// references all followed out of the side file.
 pub fn follow_references(project: &Path) -> CmdResult<Followed> {
@@ -298,6 +304,14 @@ pub fn follow_references(project: &Path) -> CmdResult<Followed> {
             if elsewhere && !(scope.is_none() && r.kind == RefKind::String) {
                 continue;
             }
+            // A conflict still open there may bring the merged branch's text in later, old number and all: the file is left
+            // (settling needs it as the merge left it), and so is the entry, to follow again once that is settled.
+            let open = side_file.files.get(c).filter(|f| !elsewhere && !f.conflicts.is_empty());
+            if open.is_some_and(|f| refers(f.theirs.as_bytes(), r) > 0) {
+                clean = false;
+                out.ambiguous.push(format!("{c}: its open conflicts may refer to {} {}: settle them first, then update the references again", if region { "region" } else { "number" }, r.from));
+                continue;
+            }
             let bytes = match now.get(c) {
                 Some(b) => b.clone(),
                 None => match std::fs::read(w3proj::paths::join_rel(project, c)) {
@@ -305,7 +319,7 @@ pub fn follow_references(project: &Path) -> CmdResult<Followed> {
                     Err(_) => continue,
                 },
             };
-            let found = if region { merge::waygates(&bytes, r, false).map_or(0, |(n, _)| n) } else { merge::references(&bytes, r).len() };
+            let found = refers(&bytes, r);
             if found == 0 {
                 continue;
             }
@@ -315,7 +329,7 @@ pub fn follow_references(project: &Path) -> CmdResult<Followed> {
                 continue;
             }
             let head = git_out(project, &["cat-file", "blob", &format!("HEAD:{prefix}{c}")], true)?.unwrap_or_default();
-            let in_head = if region { merge::waygates(&head, r, false).map_or(0, |(n, _)| n) } else { merge::references(&head, r).len() };
+            let in_head = refers(&head, r);
             let text = !bytes.contains(&0) && std::str::from_utf8(&bytes).is_ok();
             if in_head > 0 || !text {
                 clean = false;

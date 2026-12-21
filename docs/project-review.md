@@ -13,7 +13,7 @@ something not checked.
 
 ### High
 
-- [ ] **R11. After a merge, "Update References" before "Take Incoming" points the map at the wrong string or object.** (reproduced)
+- [x] **R11. After a merge, "Update References" before "Take Incoming" points the map at the wrong string or object.** (reproduced)
   - Where: [mergedriver.rs:268](../crates/backend/src/mergedriver.rs#L268), [side.rs](../crates/w3proj/src/merge/side.rs) (`settle`), [mergedriver.ts](../app/src/builtin/source-control/mergedriver.ts) (`entryProblem`)
   - Setup: both branches add string 2 with different texts, so the incoming one becomes string 3. Both also change the
     map name, and the incoming name is `TRIGSTR_2`.
@@ -23,8 +23,8 @@ something not checked.
     "no merge conflicts are open".
   - Control: in the other order the name correctly becomes `TRIGSTR_3`. Only strings were run; placed units, doodads
     and regions use the same code.
-  - Fix: refuse Update References while conflicts are open in files that could refer to the number, or keep the
-    renumbering and apply it to the incoming text when a conflict is settled. Add a test for both orders.
+  - Fixed: Update References leaves a file whose open conflicts may bring the old number in, says to settle them first,
+    and keeps the renumbering listed so it can be run again. The new test covers strings; it failed before the fix.
 
 - [ ] **R14. A failed save of regions, cameras or pathing overrides is treated as saved.** (by code)
   - Where: [saveflow.ts:367-378](../app/src/builtin/terrain-viewer/saveflow.ts#L367-L378), [savemark.ts](../app/src/builtin/terrain-viewer/savemark.ts) (`saveSnapshot`)

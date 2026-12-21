@@ -526,3 +526,40 @@ fn a_number_both_sides_placed_is_renumbered_and_its_references_follow() {
     ok(git(&root, &["commit", "--no-edit"]), "commit the merge");
     ok(w3proj(&["terrain", "check", "proj"], &root), "no creation number twice");
 }
+
+/// A conflict still open holds this side's text: the merged branch's, which names the old number, comes in when it is
+/// settled. Following the references before that must not count the number as done, or the merged branch's text would
+/// name this side's string.
+#[test]
+fn references_followed_before_a_conflict_is_settled_still_reach_what_settling_brings_in() {
+    if !have_git() {
+        return;
+    }
+    let (_dir, root, proj) = repo("references-first", true);
+    let (info, wts) = (proj.join("map/war3map.w3i.json"), proj.join("map/war3map.wts"));
+    let change = |text: &str, name: &str| {
+        let mut table = fs::read_to_string(&wts).unwrap();
+        table.push_str(&format!("\r\nSTRING 900\r\n{{\r\n{text}\r\n}}\r\n"));
+        fs::write(&wts, table).unwrap();
+        let mut doc = json(&info);
+        doc["name"] = name.into();
+        write_json(&info, &doc);
+    };
+    branch(&root, "theirs", "master");
+    change("their name", "TRIGSTR_900");
+    commit(&root, "theirs");
+    branch(&root, "ours", "master");
+    change("our string", "Our name");
+    commit(&root, "ours");
+    assert!(!git(&root, &["merge", "--no-edit", "theirs"]).status.success());
+
+    let o = w3proj(&["merge-conflicts", "proj", "--references"], &root);
+    assert!(said(&o).contains("map/war3map.w3i.json") && said(&o).contains("settle"), "says what to settle first: {}", said(&o));
+    let side = json(&proj.join("build/merge-conflicts.json"));
+    let to = side["files"]["map/war3map.wts"]["renumbered"][0]["to"].as_u64().unwrap_or_else(|| panic!("the renumbered string is forgotten: {side}"));
+    let o = w3proj(&["merge-conflicts", "proj", "--settle", "map/war3map.w3i.json", "--theirs"], &root);
+    assert!(said(&o).contains("settled: map/war3map.w3i.json"), "{}", said(&o));
+    ok(w3proj(&["merge-conflicts", "proj", "--references"], &root), "follow the references again");
+    assert_eq!(json(&info)["name"], format!("TRIGSTR_{to}"), "the name is the merged branch's string");
+    assert!(!proj.join("build/merge-conflicts.json").exists());
+}
