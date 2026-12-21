@@ -84,12 +84,14 @@ something not checked.
   - Fix: record the merge the entries belong to (`MERGE_HEAD` or its equivalents), and drop or mark entries when that
     merge is no longer in progress.
 
-- [ ] **R13. A merge with two merge bases can succeed and still report a conflict.** (reproduced)
+- [x] **R13. A merge with two merge bases can succeed and still report a conflict.** (reproduced)
   - Where: [side.rs](../crates/w3proj/src/merge/side.rs) (`drive`)
   - What happens: when branches have merged each other before, git first merges the two bases and runs the driver for
     that too. The driver records that inner conflict. In the test git finished cleanly (exit 0), but
     `w3proj merge-conflicts` still listed one.
   - Fix: set `merge.w3proj.recursive` to `text` or `binary` in the set-up, so git doesn't use the driver for bases (both values tested).
+  - Fixed: the set-up sets it to `binary`. A repository set up before needs `w3proj git-setup` (or Project: Set Up Git
+    Merge) run once more.
 
 - [x] **R15. Two Rust tests fail on a game install that isn't English, and stop the rest.** (reproduced)
   - Where: [game_data.rs:43](../crates/cli/tests/game_data.rs#L43), [game_data.rs:75](../crates/cli/tests/game_data.rs#L75)

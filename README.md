@@ -392,7 +392,8 @@ shows each with Take Current / Take Incoming, `w3proj merge-conflicts MyMap/ --s
 when none is left the file goes and the settled files can be staged (Stage Files, `--stage`). Files the driver
 doesn't know (and a file it can't read) are merged as git would. In a campaign the block names the campaign's own files
 (campaign info per field, its object data and strings) and each chapter map's (`maps/<chapter>/map/…`), so run the
-set-up again after adding a chapter; a chapter's new numbers come from that chapter, its references follow only in its
+set-up again after adding a chapter (and once in a repository set up by an earlier version, which could list conflicts
+of git's own merge of two merge bases); a chapter's new numbers come from that chapter, its references follow only in its
 files, and the conflict list (one, the campaign's `build/merge-conflicts.json`) names the chapter.
 
 **New Subterrain…**, **Resize Subterrain…**, **Rename Subterrain…** and **Join Subterrains…** (palette, the

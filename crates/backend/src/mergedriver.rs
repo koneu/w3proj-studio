@@ -4,7 +4,7 @@
 //!
 //! **Set up** writes a block of lines between [`BEGIN`] and [`END`] into the project's own `.gitattributes`
 //! (`<pattern> merge=w3proj` for the files the driver merges by entry; everything else keeps git's own merge), and
-//! `merge.w3proj.name` / `merge.w3proj.driver` into the repository's own config (`git config --local`): the driver is
+//! `merge.w3proj.name` / `merge.w3proj.driver` / `merge.w3proj.recursive` into the repository's own config (`git config --local`): the driver is
 //! `'<w3proj>' merge-file %O %A %B %P`, the program with forward slashes in sh's single quotes (git runs a driver
 //! through sh, Git for Windows through its own). Studio refuses a repository whose own config names a program git
 //! would run ([`crate::tools::check_repo_config`]); this one line is let through when it names the w3proj next to
@@ -210,6 +210,9 @@ pub fn setup(project: &Path, program: &str, remove: bool) -> CmdResult<Setup> {
     }
     git_out(project, &["config", "--local", &format!("merge.{NAME}.name"), "W3Proj Studio: unpacked map files by entry"], false)?;
     git_out(project, &["config", "--local", &format!("merge.{NAME}.driver"), &driver], false)?;
+    // Two merge bases are merged first, into a file nobody sees: the driver would list that merge's conflicts as the
+    // user's. git's binary driver takes one side's whole file there, which stays valid.
+    git_out(project, &["config", "--local", &format!("merge.{NAME}.recursive"), "binary"], false)?;
     let action = if found.is_some() { "updated" } else { "installed" };
     Ok(Setup {
         action,

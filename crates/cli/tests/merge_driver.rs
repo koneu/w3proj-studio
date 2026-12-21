@@ -563,3 +563,48 @@ fn references_followed_before_a_conflict_is_settled_still_reach_what_settling_br
     assert_eq!(json(&info)["name"], format!("TRIGSTR_{to}"), "the name is the merged branch's string");
     assert!(!proj.join("build/merge-conflicts.json").exists());
 }
+
+/// Two branches off `master` that give the map another name each (`theirs`, `ours`, the last checked out).
+fn two_names(root: &Path, proj: &Path) -> PathBuf {
+    let info = proj.join("map/war3map.w3i.json");
+    for name in ["theirs", "ours"] {
+        branch(root, name, "master");
+        rename_map(&info, name);
+        commit(root, name);
+    }
+    info
+}
+
+fn rename_map(info: &Path, name: &str) {
+    let mut doc = json(info);
+    doc["name"] = name.into();
+    write_json(info, &doc);
+}
+
+/// What `w3proj merge-conflicts` lists as open.
+fn open(root: &Path) -> String {
+    String::from_utf8_lossy(&w3proj(&["merge-conflicts", "proj"], root).stdout).into_owned()
+}
+
+/// Branches that merged each other before have two merge bases, which git merges first: that merge isn't the user's.
+#[test]
+fn merging_the_merge_bases_leaves_no_conflict_behind() {
+    if !have_git() {
+        return;
+    }
+    let (_dir, root, proj) = repo("criss-cross", true);
+    let info = two_names(&root, &proj);
+    ok(git(&root, &["tag", "ours-1", "ours"]), "tag");
+    for (on, with) in [("ours", "theirs"), ("theirs", "ours-1")] {
+        ok(git(&root, &["checkout", "-q", on]), "checkout");
+        assert!(!git(&root, &["merge", with]).status.success());
+        rename_map(&info, "both");
+        let _ = fs::remove_file(proj.join("build/merge-conflicts.json"));
+        ok(git(&root, &["add", "-A"]), "add");
+        ok(git(&root, &["commit", "-q", "--no-edit"]), "commit");
+    }
+    let bases = git(&root, &["merge-base", "--all", "ours", "theirs"]);
+    assert_eq!(String::from_utf8_lossy(&bases.stdout).lines().count(), 2, "two merge bases");
+    ok(git(&root, &["merge", "--no-edit", "ours"]), "the merge has no conflict");
+    assert!(open(&root).contains("no merge conflicts are open"), "{}", open(&root));
+}
