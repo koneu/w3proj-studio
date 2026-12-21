@@ -444,48 +444,84 @@ pub fn mcp_clients() -> Vec<ClientInfo> {
 
 /// Claude Code's own `claude` command, without a console window. A running Claude Code rewrites
 /// its `.claude.json` from memory, so a change from outside can be lost; through this it can't.
-fn claude(args: &[&str]) -> std::io::Result<std::process::Output> {
-    let mut command = std::process::Command::new("claude");
+fn claude(program: &Path, args: &[&str]) -> std::io::Result<std::process::Output> {
+    let mut command = std::process::Command::new(program);
     command.args(args);
     backend::tools::no_window(&mut command);
     command.output()
 }
 
-/// Existing `(command, args)` for `SERVER` in `client.config`, if readable as JSON.
-fn existing_claude_entry(client: &Client) -> Option<(String, Vec<String>)> {
+/// The `claude` command in the folders of `path` (PATH). On Windows npm installs a `claude.cmd`, which starting a plain
+/// "claude" doesn't find.
+fn claude_program(path: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    let names: &[&str] = if cfg!(windows) { &["claude.exe", "claude.cmd"] } else { &["claude"] };
+    names.iter().find_map(|name| backend::tools::on_path(name, path.clone()))
+}
+
+/// An entry as `.claude.json` has it.
+#[derive(Debug, PartialEq)]
+struct ClaudeEntry {
+    command: String,
+    args: Vec<String>,
+    env: Vec<(String, String)>,
+}
+
+impl ClaudeEntry {
+    /// The arguments that make `claude` add it. `--env` takes every word up to the next option, so it isn't the last one.
+    fn add_args(&self) -> Vec<String> {
+        let mut out: Vec<String> = ["mcp", "add"].map(String::from).into();
+        for (name, value) in &self.env {
+            out.extend(["--env".into(), format!("{name}={value}")]);
+        }
+        out.extend(["--scope", "user", SERVER, "--", &self.command].map(String::from));
+        out.extend(self.args.iter().cloned());
+        out
+    }
+}
+
+/// The entry for `SERVER` in `client.config`, if readable as JSON.
+fn existing_claude_entry(client: &Client) -> Option<ClaudeEntry> {
     let text = std::fs::read_to_string(&client.config).ok()?;
     let root = parse(&text, &client.config).ok()?;
     let entry = root.get(client.key)?.get(SERVER)?;
-    let cmd = entry.get("command")?.as_str()?.to_string();
+    let command = entry.get("command")?.as_str()?.to_string();
     let args = entry
         .get("args")
         .and_then(Value::as_array)
         .map(|arr| arr.iter().filter_map(Value::as_str).map(str::to_string).collect())
         .unwrap_or_default();
-    Some((cmd, args))
+    let env = entry
+        .get("env")
+        .and_then(Value::as_object)
+        .map(|vars| vars.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect())
+        .unwrap_or_default();
+    Some(ClaudeEntry { command, args, env })
 }
 
-/// Through the `claude` command; None if it isn't there.
-fn set_up_with_claude_command(client: &Client, bridge: &str) -> Option<CmdResult<SetupResult>> {
+/// Through the `claude` command `program`; None if it can't be started.
+fn set_up_with_claude_command(program: &Path, client: &Client, bridge: &str) -> Option<CmdResult<SetupResult>> {
     let path = client.config.to_string_lossy().into_owned();
     let prev = existing_claude_entry(client);
-    if let Some((cmd, args)) = &prev {
-        if cmd == bridge && args.as_slice() == ["mcp"] {
+    if let Some(old) = &prev {
+        if old.command == bridge && old.args.as_slice() == ["mcp"] {
             return Some(Ok(SetupResult { path, changed: false, backup: None }));
         }
     }
     // Not found first: nothing to replace yet, and an entry with an old path would make add fail.
-    let _ = claude(&["mcp", "remove", "--scope", "user", SERVER]).ok()?;
-    let added = claude(&["mcp", "add", "--scope", "user", SERVER, "--", bridge, "mcp"]).ok()?;
+    let _ = claude(program, &["mcp", "remove", "--scope", "user", SERVER]).ok()?;
+    let added = claude(program, &["mcp", "add", "--scope", "user", SERVER, "--", bridge, "mcp"]).ok()?;
     Some(if added.status.success() {
         Ok(SetupResult { path, changed: true, backup: None })
     } else {
-        if let Some((old_cmd, old_args)) = &prev {
-            let mut restore: Vec<&str> = vec!["mcp", "add", "--scope", "user", SERVER, "--", old_cmd];
-            restore.extend(old_args.iter().map(String::as_str));
-            let _ = claude(&restore);
+        let mut lost = "";
+        if let Some(old) = &prev {
+            let args = old.add_args();
+            let restored = claude(program, &args.iter().map(String::as_str).collect::<Vec<_>>());
+            if !restored.is_ok_and(|o| o.status.success()) {
+                lost = " (the entry that was there couldn't be put back)";
+            }
         }
-        Err(format!("claude mcp add failed: {}", String::from_utf8_lossy(&added.stderr).trim()))
+        Err(format!("claude mcp add failed: {}{lost}", String::from_utf8_lossy(&added.stderr).trim()))
     })
 }
 
@@ -502,7 +538,7 @@ fn client_setup(id: String) -> CmdResult<SetupResult> {
     let client = all.iter().find(|c| c.id == id).ok_or_else(|| format!("unknown client {id}"))?;
     let test_home = cfg!(debug_assertions) && std::env::var_os("W3PROJ_TEST_CLIENT_HOME").is_some();
     if client.id == "claudeCode" && !test_home {
-        if let Some(done) = set_up_with_claude_command(client, &bridge) {
+        if let Some(done) = claude_program(std::env::var_os("PATH")).and_then(|p| set_up_with_claude_command(&p, client, &bridge)) {
             return done;
         }
     }
@@ -541,6 +577,36 @@ mod tests {
     }
     fn json_of(path: &Path) -> Value {
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_claude_entry_is_added_again_with_its_env() {
+        let home = Home::new();
+        let c = home.client("claudeCode");
+        home.write(&c, r#"{"mcpServers":{"w3proj":{"type":"stdio","command":"old.exe","args":["mcp","x"],"env":{"A":"1 2","B":"b"}}}}"#);
+        let args = existing_claude_entry(&c).unwrap().add_args();
+        assert_eq!(args, ["mcp", "add", "--env", "A=1 2", "--env", "B=b", "--scope", "user", "w3proj", "--", "old.exe", "mcp", "x"]);
+    }
+
+    /// An npm install's `claude.cmd` is found and run; adding the new entry fails, and the old one is put back.
+    #[cfg(windows)]
+    #[test]
+    fn a_claude_cmd_is_found_and_a_failed_update_puts_the_old_entry_back() {
+        let home = Home::new();
+        let c = home.client("claudeCode");
+        home.write(&c, r#"{"mcpServers":{"w3proj":{"command":"old.exe","args":["mcp"],"env":{"A":"1"}}}}"#);
+        let bin = home.0.join("npm folder");
+        std::fs::create_dir_all(&bin).unwrap();
+        let path = || Some(std::env::join_paths([&home.0, &bin]).unwrap());
+        assert_eq!(claude_program(path()), None);
+        std::fs::write(bin.join("claude.cmd"), "@echo off\r\necho %*>>\"%~dp0log.txt\"\r\necho %*| findstr new.exe >nul && exit /b 1\r\nexit /b 0\r\n").unwrap();
+        let program = claude_program(path()).unwrap();
+        assert_eq!(program, bin.join("claude.cmd"));
+        let e = set_up_with_claude_command(&program, &c, "new.exe").unwrap().unwrap_err();
+        assert!(e.contains("add failed") && !e.contains("put back"), "{e}");
+        let log = std::fs::read_to_string(bin.join("log.txt")).unwrap().replace('"', "");
+        let lines: Vec<_> = log.lines().map(str::trim).collect();
+        assert_eq!(lines, ["mcp remove --scope user w3proj", "mcp add --scope user w3proj -- new.exe mcp", "mcp add --env A=1 --scope user w3proj -- old.exe mcp"]);
     }
 
     #[test]
