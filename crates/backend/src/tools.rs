@@ -245,7 +245,7 @@ pub fn check_git_args(args: &[String]) -> CmdResult<()> {
 
 /// The first `name` in the folders of `path` (the PATH variable's value) that are full paths: a relative entry (`.`,
 /// empty) would find a program in the project the command runs in.
-fn on_path(name: &str, path: Option<std::ffi::OsString>) -> Option<PathBuf> {
+pub fn on_path(name: &str, path: Option<std::ffi::OsString>) -> Option<PathBuf> {
     std::env::split_paths(&path?).filter(|d| d.is_absolute()).map(|d| d.join(name)).find(|p| p.is_file())
 }
 

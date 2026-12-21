@@ -603,30 +603,41 @@ export class WorkspaceService {
     if (this.info) await this.refresh();
     this.onDidSave.fire(to.replace(/\\/g, "/"));
   }
-  /** Copies pairs in order, stopping at the first failure; one refresh at the end. */
+  /** For a loop over project paths: throws once another project (or none) is open than when this was called, since the
+   *  rest of the paths would be taken as that one's. */
+  private sameProject(): () => void {
+    const root = this.info?.root;
+    return () => { if (this.info?.root !== root) throw new Error("stopped: another project was opened meanwhile"); };
+  }
+  /** Copies pairs in order, stopping at the first failure or when another project opens; one refresh at the end. */
   async copyMany(pairs: [string, string][]) {
     let copied = 0, error: string | null = null;
+    const root = this.info?.root, still = this.sameProject();
     try {
       for (const [from, to] of pairs) {
+        still();
         await invoke("fs_copy", { from: this.resolve(from), to: this.resolve(to) });
         copied++;
       }
     } catch (e) { error = String(e); }
     if (this.info) await this.refresh();
-    for (const [, to] of pairs.slice(0, copied)) this.onDidSave.fire(to.replace(/\\/g, "/"));
+    // The paths are those of the project it began in.
+    if (this.info?.root === root) for (const [, to] of pairs.slice(0, copied)) this.onDidSave.fire(to.replace(/\\/g, "/"));
     return { copied, error };
   }
-  /** Deletes project files in order, stopping at the first failure; one refresh at the end. */
+  /** Deletes project files in order, stopping at the first failure or when another project opens; one refresh at the end. */
   async deleteMany(paths: string[]) {
     if (!this.info) throw new Error("no project is open");
     let deleted = 0, error: string | null = null;
+    const still = this.sameProject();
     try {
       for (const p of paths) {
+        still();
         await invoke("fs_delete", { root: this.info.root, path: this.resolve(p) });
         deleted++;
       }
     } catch (e) { error = String(e); }
-    await this.refresh();
+    if (this.info) await this.refresh();
     return { deleted, error };
   }
   /** Every file below a folder, relative to it (`/`-separated, sorted). */
@@ -801,12 +812,15 @@ export class SettingsService implements Settings {
     // In memory at once: callers read the value right after asking for it.
     const mine = layer();
     apply(mine);
+    const turn = Symbol(), slot = `${target}:${key}`;
+    this.latest.set(slot, turn);
     const file = this.fileOf(target)!;
     const job = this.writing[target].catch(() => {}).then(async () => {
       if (this.fileOf(target) !== file) return; // another project's layer now: the change went with the old one
       // The file is read again right before it is written: one that is there but can't be read (now, or since it
       // was loaded) is never written over, since everything in it would be lost.
-      const problem = this.problems[target] ?? (await readSettingsFile(file)).problem;
+      const disk = await readSettingsFile(file);
+      const problem = this.problems[target] ?? disk.problem;
       if (this.fileOf(target) !== file) return;
       if (problem) {
         this.problems[target] = problem;
@@ -819,13 +833,27 @@ export class SettingsService implements Settings {
       // The layer may have been loaded again meanwhile (the file saved as JSON): the change goes onto that.
       const values = layer();
       if (values !== mine) apply(values);
-      await writeText(file, JSON.stringify(values, null, 2) + "\n");
+      try {
+        await writeText(file, JSON.stringify(values, null, 2) + "\n");
+      } catch (e) {
+        // Refused (a program the user didn't allow) or failed: the value the file has holds again, or every later change
+        // would carry this one along. A newer change of the same setting decides for itself.
+        if (this.fileOf(target) === file && this.latest.get(slot) === turn) {
+          const now = layer();
+          if (Object.hasOwn(disk.values, key)) now[key] = disk.values[key];
+          else delete now[key];
+          this.changed.fire(key);
+        }
+        throw e;
+      }
     });
     this.writing[target] = job;
     this.changed.fire(key);
     await job;
   }
 
+  /** The last change asked for per layer and setting. */
+  private latest = new Map<string, symbol>();
   /** The writes of each layer's file, one after the other. */
   private writing: Record<SettingsTarget, Promise<void>> = { user: Promise.resolve(), project: Promise.resolve() };
 
