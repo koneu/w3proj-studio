@@ -77,12 +77,16 @@ something not checked.
   - Not a security hole: the backend reads program paths from disk.
   - Fix: put the old value back when the write fails.
 
-- [ ] **R12. An aborted merge leaves its conflicts listed, and settling one still changes the file.** (reproduced)
+- [x] **R12. An aborted merge leaves its conflicts listed, and settling one still changes the file.** (reproduced)
   - Where: [side.rs](../crates/w3proj/src/merge/side.rs) (`entries`, `settle`)
   - What happens: `git merge --abort` doesn't remove `build/merge-conflicts.json`. The conflicts are still reported, and
     taking the incoming side writes the abandoned branch's value into a clean working tree.
   - Fix: record the merge the entries belong to (`MERGE_HEAD` or its equivalents), and drop or mark entries when that
     merge is no longer in progress.
+  - Fixed: each record names the commit the merge began on and, for `git merge`, the merged one. Conflicts of a merge
+    given up are dropped; those of a merge committed on another branch are hidden until it is checked out. In doubt
+    they stay listed (records of earlier versions; an aborted cherry-pick or rebase followed by a commit before
+    anything looked at the list).
 
 - [x] **R13. A merge with two merge bases can succeed and still report a conflict.** (reproduced)
   - Where: [side.rs](../crates/w3proj/src/merge/side.rs) (`drive`)
