@@ -46,21 +46,24 @@ something not checked.
   - Fixed: automatic checkpoints are off in the demo. Checked by letting the demo check wait 25 s: it failed before
     the change and passes after it.
 
-- [ ] **R2. A project that can't be packed gets a new sticky warning and a full pack attempt every 20 s.** (by code)
+- [x] **R2. A project that can't be packed gets a new sticky warning and a full pack attempt every 20 s.** (by code)
   - Where: [index.ts:137-160](../app/src/builtin/checkpoints/index.ts#L137-L160), [notifications.ts:79-80](../app/src/workbench/notifications.ts#L79-L80)
   - What happens: after a failure the checkpoint is still due, so the next poll tries again. The warning has a button,
     and messages with buttons never time out, so about three a minute pile up until the user mutes them.
   - Fix: keep one warning open at a time, and wait the normal checkpoint interval after a failure. The code comment
     says repeating the message is deliberate; the pile-up and the missing wait are the problem.
+  - Fixed: one warning at a time, and the next try waits the checkpoint interval.
 
-- [ ] **R3. CI skips the tests for shipped guides and schemas.** (by code)
+- [x] **R3. CI skips the tests for shipped guides and schemas.** (by code)
   - Where: [ci.yml:36](../.github/workflows/ci.yml#L36)
   - What happens: every `*.md` and everything in `docs/` counts as documentation. The MCP guides
     (`app/src/builtin/mcp-server/guides/*.md`) are built into the app and tested by `guides.test.ts`, and
     `docs/schemas/*.json` is tested by `schemas.test.ts`. A change to only those files runs neither test.
   - Fix: count those two folders as code.
+  - Fixed: `docs/schemas/`, the MCP guides and a crate's test files count as code. The rule was tried locally on sample
+    file lists, not in a CI run.
 
-- [ ] **R4. `fs_copy` writes straight onto the target.** (by code)
+- [x] **R4. `fs_copy` writes straight onto the target.** (by code)
   - Where: [fs.rs:230](../app/src-tauri/src/commands/fs.rs#L230)
   - What happens: other project writes go through a temporary file; this one uses `std::fs::copy`. If it fails partway
     (disk full, drive removed), an existing target is left cut short. Checkpoint restore
@@ -68,14 +71,16 @@ something not checked.
   - Same file as source and target: on Windows the copy fails and the file is unharmed (tested). On Linux the Rust
     documentation warns that the file is likely to be truncated (not tested).
   - Fix: copy through `w3proj::atomic`, and refuse when both paths are the same file.
+  - Fixed: `atomic::copy` does it in one step and refuses a file copied onto itself.
 
-- [ ] **R5. A refused settings change stays active in memory.** (by code)
+- [x] **R5. A refused settings change stays active in memory.** (by code)
   - Where: [workspace.ts:789](../app/src/workbench/workspace.ts#L789)
   - What happens: `SettingsService.set` changes the value in memory, then writes. If the user declines the
     "allow this program" question, the write is refused but the value isn't put back. The settings page shows the
     refused value, and each later settings change asks again and is not saved if declined again.
   - Not a security hole: the backend reads program paths from disk.
   - Fix: put the old value back when the write fails.
+  - Fixed: a failed write puts the file's value back.
 
 - [x] **R12. An aborted merge leaves its conflicts listed, and settling one still changes the file.** (reproduced)
   - Where: [side.rs](../crates/w3proj/src/merge/side.rs) (`entries`, `settle`)
@@ -117,38 +122,46 @@ something not checked.
 
 ### Low
 
-- [ ] **R6. A batch copy or delete can continue in another project.** (by code)
+- [x] **R6. A batch copy or delete can continue in another project.** (by code)
   - Where: [workspace.ts:607-632](../app/src/workbench/workspace.ts#L607-L632)
   - What happens: `copyMany` and `deleteMany` look up the project folder again for each file. If another project opens
     during the loop, the remaining relative paths are copied into, or deleted from, that one. The time window is
     short, but the result is lost files.
   - Fix: take the root once, and stop when the project changes.
+  - Fixed: the loop stops with an error once another project is open.
 
-- [ ] **R7. Extensions that depend on each other can hang activation.** (by code)
+- [x] **R7. Extensions that depend on each other can hang activation.** (by code)
   - Where: [host.ts:169-211](../app/src/extensions/host.ts#L169-L211)
   - What happens: the cycle check only sees its own chain. If A needs X and B, B needs A, and both start on the same
     event, B waits for A while A waits for X; A then waits for B. Neither finishes, and whoever fired the event waits
     too. Two extensions asking for each other's service while activating (`getService`) hang the same way.
   - Reaches third-party extensions; no built-in cycle is known.
   - Fix: check the declared dependencies for cycles before activating.
+  - Fixed for declared dependencies: a loop is told by the manifests before anything waits. Still open: two extensions
+    that ask for each other's service while activating; the host can't tell a request that is waited for from one that isn't.
 
-- [ ] **R8. Checkpoint order depends on local time.** (by code)
+- [x] **R8. Checkpoint order depends on local time.** (by code)
   - Where: [checkpoints.ts:10-24](../app/src/builtin/checkpoints/checkpoints.ts#L10-L24)
   - What happens: names hold local time without an offset. In the hour after clocks go back, a new checkpoint sorts
     before older ones, so automatic ones pause and pruning can pick the wrong one.
   - Fix: use UTC in the name, or the file's modification time to order.
+  - Fixed: new names carry the offset from UTC (`2026-10-25 02-10-00+0100`); names without one are read as local time, as
+    before. An older version of Studio doesn't list or prune the new names.
 
-- [ ] **R9. MCP client setup may miss Claude Code on Windows, and loses `env` on a failed update.** (plausible)
+- [x] **R9. MCP client setup may miss Claude Code on Windows, and loses `env` on a failed update.** (plausible)
   - Where: [mcpclients.rs:448](../app/src-tauri/src/mcpclients.rs#L448), [mcpclients.rs:484](../app/src-tauri/src/mcpclients.rs#L484)
   - What happens: `Command::new("claude")` doesn't find an npm install's `claude.cmd`, so setup falls back to editing
     `.claude.json`, which the code's own comment says a running Claude Code can overwrite. Separately, when adding the
     new entry fails, the old one is restored without its `env`.
+  - Fixed: `claude.cmd` is found on PATH, and the old entry is put back with its `env` (or the message says it couldn't
+    be). Tested with a stand-in `claude.cmd`, not with Claude Code itself.
 
-- [ ] **R10. An extension with an invalid `extension.json` disappears without a message.** (by code)
+- [x] **R10. An extension with an invalid `extension.json` disappears without a message.** (by code)
   - Where: [extensions.rs:37-41](../app/src-tauri/src/extensions.rs#L37-L41)
   - What happens: the scan skips it. A file saved with a UTF-8 byte order mark is also skipped, although the other
     readers in this file accept one.
   - Fix: strip the mark, and list the extension with its error.
+  - Fixed: the mark is accepted, and a broken extension is listed as failed with the reason, which also goes to the log.
 
 ## Checks run
 
