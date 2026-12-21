@@ -37,13 +37,14 @@ something not checked.
 
 ### Medium
 
-- [ ] **R1. The web demo shows "Automatic checkpoint failed", and that can fail the gate.** (reproduced)
+- [x] **R1. The web demo shows "Automatic checkpoint failed", and that can fail the gate.** (reproduced)
   - Where: [index.ts:18](../app/src/builtin/checkpoints/index.ts#L18), [index.ts:383](../app/src/builtin/checkpoints/index.ts#L383), [checkpoints.ts:99](../app/src/builtin/checkpoints/checkpoints.ts#L99)
   - What happens: a project without checkpoints is due for one at once. The first check runs 20 s after start, calls
     `project_pack`, and the demo refuses that call. A visitor who stays about 20 s gets a warning that stays.
   - Gate: `demo-check.mjs` fails on any "needs the desktop app" message, so the result depends on whether the check
     takes longer than 20 s on that machine. It failed here.
-  - Fix: turn `checkpoints.enabled` off in the demo.
+  - Fixed: automatic checkpoints are off in the demo. Checked by letting the demo check wait 25 s: it failed before
+    the change and passes after it.
 
 - [ ] **R2. A project that can't be packed gets a new sticky warning and a full pack attempt every 20 s.** (by code)
   - Where: [index.ts:137-160](../app/src/builtin/checkpoints/index.ts#L137-L160), [notifications.ts:79-80](../app/src/workbench/notifications.ts#L79-L80)
@@ -148,7 +149,7 @@ something not checked.
 | Types, module boundaries, scripts load | passed |
 | TypeScript unit tests | passed |
 | UI smoke (headless) | passed |
-| Web demo build and check | **failed**, 1 problem (R1) |
+| Web demo build and check | **failed** in the gate, 1 problem (R1, fixed since) |
 | Rust tests | **failed** in the gate: 2 tests in `game_data.rs` (R15, fixed since). Run separately, the 11 test files the gate didn't reach passed, except one test in `rebuild.rs` that fails sometimes (R16) |
 | Clippy | passed |
 
