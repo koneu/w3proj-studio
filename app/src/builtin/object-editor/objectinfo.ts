@@ -93,9 +93,11 @@ function variationPacks(stored: ReadonlyMap<string, string[]>, key: string, i: n
   return own.length && plain.length ? [...new Set([...own, ...plain])] : [];
 }
 
+interface ModelNote { noModel?: boolean; modelOnlyIn?: string[]; variationsWithoutModel?: number[] }
+
 /** What a model means for an object: nothing to report, or that it won't show everywhere. Types
  *  with variations have a file for each, and a placed one uses just its own, so each counts. */
-function modelNote(path: string | undefined, variations: number, stored: ReadonlyMap<string, string[]>): { noModel?: boolean; modelOnlyIn?: string[]; variationsWithoutModel?: number[] } {
+function modelNote(path: string | undefined, variations: number, stored: ReadonlyMap<string, string[]>): ModelNote {
   const key = modelKey(path ?? "");
   if (!key || key === "_") return { noModel: true };
   const files = variations > 1 ? Array.from({ length: variations }, (_, i) => variationPacks(stored, key, i)) : [stored.get(key) ?? stored.get(`${key}0`)];
@@ -158,9 +160,18 @@ export function gameObjectList(kind: Pick<KindData, "baseIds" | "names" | "facet
   }).filter((o) => !wanted || o.category?.toLowerCase().includes(wanted));
 }
 
-/** One line for a list entry: id, name, and whether it blocks pathing ("blocks", "open"; nothing when unknown). */
-export function compactLine(o: { id: string; name: string; takesRoom?: boolean; creepLevel?: number }): string {
-  return `${o.id} ${o.name}${o.takesRoom === undefined ? "" : o.takesRoom ? " blocks" : " open"}${o.creepLevel === undefined ? "" : ` L${o.creepLevel}`}`;
+/** What a list entry of one line can say. */
+export interface CompactEntry extends ModelNote { id: string; name: string; takesRoom?: boolean; creepLevel?: number }
+
+/** One line for a list entry: id, name, whether it blocks pathing ("blocks", "open"; nothing when unknown), a creep's
+ *  level, and in brackets what would leave it invisible: no model, one in some graphics modes only, variations without. */
+export function compactLine(o: CompactEntry): string {
+  const model = [
+    ...(o.noModel ? ["no model"] : []),
+    ...(o.modelOnlyIn?.length ? [`model only in ${o.modelOnlyIn.join(", ")}`] : []),
+    ...(o.variationsWithoutModel?.length ? [`no model for variation ${o.variationsWithoutModel.join(", ")}`] : []),
+  ];
+  return `${o.id} ${o.name}${o.takesRoom === undefined ? "" : o.takesRoom ? " blocks" : " open"}${o.creepLevel === undefined ? "" : ` L${o.creepLevel}`}${model.length ? ` [${model.join("; ")}]` : ""}`;
 }
 
 /** One line per object the map adds or changes. */

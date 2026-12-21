@@ -65,6 +65,8 @@ Goals always win over numbers: fair starts, real choices, and units that get whe
   its twin round the map's middle.
 - Creeps from memory. list_objects with kind units, scope game, creeps and tileset map gives the tileset's creeps
   with their levels, weakest first: build camps from that list, by level.
+- Large footprints. Some props block far more ground than they seem to: ZWca (Coral Arch) looks like something you walk
+  through, but blocks 18 x 12 pathing cells (576 x 384). Run check_path after placing big ones near a way, or look at overlay pathing on terrain_screenshot.
 - Decoration that blocks. scatter_objects with nonBlocking takes only what units walk through, and ground keeps
   lily pads to water and bushes to land; an id given twice is taken twice as often.
 - Trees in the border. Trees past the playable area count for nothing: check_melee counts the playable ones
@@ -111,7 +113,7 @@ contradict the request (a water map for a user who asked for forest). Describe t
   place_objects, fill_rows, place_line and scatter_objects: it places both sides or neither. Without it, one
   skipped object breaks the symmetry unseen. reserve_area, remove_objects and fill_forest take mirror too
   (reserve_area keeps the twin as "<name> (twin)"; remove_objects clears the same objects on both sides, and
-  counts inArea and inTwin), and sculpt_terrain roughen takes symmetric for the same noise on both halves. Terrain and start locations have to be done for each side.
+  counts inArea and inTwin), and sculpt_terrain roughen and noise take symmetric for the same noise on both halves. Terrain and start locations have to be done for each side.
 - Give every start room for a whole base, and the same number of ways in. Test it with place_objects
   and dryRun, using a town hall and some large buildings.
 - Measured: main bases stand on the map's most common cliff level, on all six maps. High ground is for the middle
@@ -153,6 +155,8 @@ contradict the request (a water map for a user who asked for forest). Describe t
 - Pick two or three kinds, not all of them, and share them out evenly.
 - Usual: one Tavern (ntav) near the middle, 1 or 2 Goblin Merchants (ngme), 1 or 2 Mercenary Camps
   (nmer, or the tileset's own), sometimes a Goblin Laboratory (ngad) or Marketplace (nmrk).
+- Every tileset's Mercenary Camp has the same name but sells other creeps: list_objects with kind units, scope game, filter nmr and
+  tileset map gives the one that fits (Sunken Ruins: nmrc).
 - A Mercenary Camp between a base and its expansion helps Human players, who rely on expanding early.
 - Fountains change games: only in the middle, the same distance from everyone, never near a base.
 - Owner is Neutral Passive, player 28, for mines and neutral buildings alike.
@@ -239,6 +243,7 @@ list_drops lists them all and marks what breaks this table (see the checklist at
 - Every way in the map should be wide enough for an army, or not exist. Stray little paths between trees look
   like a mistake, and trap units. On this app's grid (every tree and doodad counted), narrow strips are 2.3 to 8.4% of the walkable ground on ladder 1v1 maps.
 - The widest way to a camp is usually 480, and hardly ever under 224. Players fight there with a whole group.
+- check_melee with narrowPaths lists where every one of them is.
 - Close a gap with trees or widen it; don't leave it in between. A camp isn't reached through a crack.
 
 ## Terrain
@@ -272,7 +277,9 @@ one player a worse deal to keep a number. Numbers outside the measured ranges ne
 ## Order of work
 
 1. Plan one half on paper first: bases, mines, ways between them, pockets for camps.
-2. terrain_info, then set_cliff_level and set_water, so the shape comes first.
+2. terrain_info, then set_cliff_level and set_water, so the shape comes first. Finish the ground before you place
+   objects: each terrain edit gets slower with every object standing on it. A plan drawn as characters goes in with
+   one set_ground_grid, and many patches with one call's areas.
 3. Trees as walls, with scatter_objects or fill_rows. reserve_area first for bases, mines and shops.
 4. paint_path and paint_terrain for roads and ground.
 5. Start locations (sloc), mines, shops. Then camps, then decoration last.

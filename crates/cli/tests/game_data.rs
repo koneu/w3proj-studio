@@ -31,6 +31,23 @@ fn out(o: &Output) -> String {
     String::from_utf8_lossy(&o.stdout).into_owned()
 }
 
+/// An object's name in the installed game's language, read from the game's own string table (`file`) rather than through
+/// the object data code under test: a German install calls hfoo "Fußsoldat".
+fn name_of(game: &str, file: &str, id: &str) -> String {
+    let text = out(&run(&["cat", file], game));
+    let section = format!("[{id}]");
+    let name = text.lines().map(str::trim).skip_while(|l| *l != section).skip(1).take_while(|l| !l.starts_with('[')).find_map(|l| l.strip_prefix("Name="));
+    name.unwrap_or_else(|| panic!("{file} has no Name for {id}")).to_string()
+}
+
+fn footman(game: &str) -> String {
+    name_of(game, "Units/HumanUnitStrings.txt", "hfoo")
+}
+
+fn blizzard(game: &str) -> String {
+    name_of(game, "Units/HumanAbilityStrings.txt", "AHbz")
+}
+
 /// The line of `text` starting with `first` (a field's rawcode).
 fn line<'a>(text: &'a str, first: &str) -> &'a str {
     text.lines().find(|l| l.split("  ").next() == Some(first)).unwrap_or_else(|| panic!("no line for {first} in:\n{text}"))
@@ -39,16 +56,17 @@ fn line<'a>(text: &'a str, first: &str) -> &'a str {
 #[test]
 fn object_shows_name_fields_and_leveled_values() {
     let Some(game) = game() else { return common::skip_or_fail("no game set up (W3PROJ_GAME or .game-path)") };
+    let (footman, blizzard) = (footman(&game), blizzard(&game));
     let unit = out(&run(&["object", "hfoo"], &game));
-    assert!(unit.starts_with("hfoo  units  Footman"), "{unit}");
-    assert!(line(&unit, "unam").ends_with("string  Footman"));
+    assert!(unit.starts_with(&format!("hfoo  units  {footman}  ")), "{unit}");
+    assert!(line(&unit, "unam").ends_with(&format!("string  {footman}")));
     assert!(line(&unit, "uhpm").contains("int"), "the hit points field is named with its type");
     let ability = out(&run(&["object", "AHbz"], &game));
-    assert!(ability.starts_with("AHbz  abilities  Blizzard"), "{ability}");
+    assert!(ability.starts_with(&format!("AHbz  abilities  {blizzard}  ")), "{ability}");
     assert!(line(&ability, "amcs").ends_with("int  L1=75 L2=75 L3=75"), "a leveled field has a value per level");
     // JSON carries the same data in full.
     let json: Value = serde_json::from_str(&out(&run(&["object", "AHbz", "--json", "--all"], &game))).unwrap();
-    assert_eq!(json["name"], "Blizzard");
+    assert_eq!(json["name"], blizzard);
     assert_eq!(json["kind"], "abilities");
     let amcs = json["fields"].as_array().unwrap().iter().find(|f| f["id"] == "amcs").unwrap();
     assert_eq!(amcs["values"].as_array().unwrap().len(), 3);
@@ -71,11 +89,13 @@ fn object_refuses_what_isnt_there() {
 #[test]
 fn objects_lists_ids_with_names_and_searches() {
     let Some(game) = game() else { return common::skip_or_fail("no game set up (W3PROJ_GAME or .game-path)") };
-    let found = out(&run(&["objects", "--search", "footman"], &game));
-    assert!(found.lines().any(|l| l == "hfoo  units  Footman"), "{found}");
-    assert!(!found.contains("Blizzard"), "the search keeps only matches");
-    let abilities = out(&run(&["objects", "--kind", "abilities", "--search", "blizzard"], &game));
-    assert!(abilities.lines().any(|l| l == "AHbz  abilities  Blizzard"), "{abilities}");
+    let (footman, blizzard) = (footman(&game), blizzard(&game));
+    // Lower case: the search ignores case.
+    let found = out(&run(&["objects", "--search", &footman.to_lowercase()], &game));
+    assert!(found.lines().any(|l| l == format!("hfoo  units  {footman}")), "{found}");
+    assert!(!found.contains(&blizzard), "the search keeps only matches");
+    let abilities = out(&run(&["objects", "--kind", "abilities", "--search", &blizzard.to_lowercase()], &game));
+    assert!(abilities.lines().any(|l| l == format!("AHbz  abilities  {blizzard}")), "{abilities}");
     assert!(abilities.lines().all(|l| l.contains("  abilities  ")), "--kind keeps one kind");
 }
 

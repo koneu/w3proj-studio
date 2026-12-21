@@ -20,7 +20,7 @@ You need Node 26 or newer and a Rust toolchain; the app is a Tauri application (
 platform has a setup script:
 
 - Linux: `scripts/setup-linux.sh`
-- Windows: `scripts/setup-windows.ps1`
+- Windows: `scripts\setup-windows.bat` (it starts the `.ps1` beside it, which Windows' execution policy may block when run directly)
 
 Then run `npm ci` in `app/`.
 

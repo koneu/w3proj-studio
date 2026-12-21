@@ -38,8 +38,9 @@ camp should be visible as a place, a cliff should say where movement stops, and 
 4. Regions: what makes each area its own, like its growth, landmarks and buildings.
 5. Detail last: shrubs, flowers, stones, to fill gaps and hide seams.
 
-Going in another order means redoing work: objects follow the ground, but a tile plan doesn't survive new
-cliffs. Look at each stage with terrain_screenshot before the next, using view angled or low, not only top.
+Finish the ground before you place objects; each terrain edit gets slower with every object standing on it. Going in
+another order also means redoing work: objects follow the ground, but a tile plan doesn't survive new cliffs. For many patches give
+paint_terrain, set_cliff_level or set_water their areas in one call, and for a plan drawn as characters use set_ground_grid. Look at each stage with terrain_screenshot before the next, using view angled or low, not only top.
 
 For a symmetric map every sculpting, painting, cliff, water and placing tool takes mirror. It turns around the
 whole map's middle; on a map whose border is wider on one side (map_info warns) add mirrorCentre "playable" to
@@ -75,6 +76,21 @@ turn around the playable area's middle, so everything inside has its twin inside
 - shallow and deep put a cliff all round the water, so units can't get in without a ramp. That suits a sunken
   pool or a moat, not a river to wade through.
 - Run check_path after any water: it can split a map in two. Give it movement "float" to test a ship's way, which also sails shallow water that walking units wade through.
+
+## Shorelines
+
+Water shows wherever the ground lies below its surface, and ends where the ground rises through it. Where the dry ground beside it
+is lower than the surface, nothing meets the water, and it ends in the square steps of the tiles. So the bank comes first:
+
+1. Raise the bank above the surface you want: sculpt_terrain flatten along the river (shape path, hardEdge), wider than the water will be,
+   for example at height 48.
+2. Lower the bed inside it: sculpt_terrain lower on the same points, narrower, for example by 160.
+3. Let the water in below the bank: set_water spread with surface, for example 24. It fills only what lies lower.
+
+- set_water answers the surface's height, and lowBank with coordinates where the ground beside the water is lower than it.
+  Raise the ground there, or spread further.
+- Raising the ground and then using lake doesn't help: lake takes its surface from the ground there, so the water rises with it.
+- Then hide the line: a frayed band of sand or dirt, reeds and stones at the edge (scatter_objects with ground shore).
 
 ## Cliffs
 
@@ -143,6 +159,22 @@ Each part of the map should have something to remember it by, so players can say
 - Build a landmark from several objects: a ruin with rubble, a camp with tents and a fire, a wrecked cart.
 - Give areas different ground and growth, so that one corner is rocky and another marshy.
 - Vary the forms: a straight wall of trees is dull, a curving edge with gaps and clumps isn't.
+
+## Theme
+
+A theme is a few things used everywhere, not one of each kind: two or three trees, three or four tiles that go together, a handful of
+props that tell one story.
+
+- Trees and tiles needn't come from the map's tileset. list_objects without tileset finds every one, list_ground_tiles has all tiles,
+  and a new tile joins the map by itself. Take the trees and one or two tiles from the same foreign tileset, so they
+  belong together.
+- Choose by eye, not by name: place one row of candidates (trees, tiles as small patches, props) on an empty corner of the map with place_objects,
+  take one terrain_screenshot of it with view angled, keep the best and undo the row. It takes three calls and saves many.
+- terrain_screenshot says when a texture couldn't be read, and which objects use it. An object that looks wrong in it anyway: leave it out.
+- A landmark is several props, not one: something large as its body, two or three middle-sized ones leaning on it, rubble and growth round its
+  foot, and its own ground tile under it. Turn and scale them so no two look alike.
+- Check a prop's footprint before it goes near a way. ZWca (Coral Arch) looks like something you walk through, but blocks 18 x 12 pathing cells
+  (576 x 384), and closed a base's exit once.
 
 ## Gameplay comes first
 

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { GUIDES, guideTemplate, hasRules, isTopic, LAYOUT_GRAPHS, LAYOUT_IDEAS, layoutIdea, ownTopics, parseGuide, parseOwnGuide, rulesTemplate, withOwnRules } from "./guides";
+import { exampleCalls, GUIDES, guideSections, guideTemplate, hasRules, isTopic, LAYOUT_GRAPHS, LAYOUT_IDEAS, layoutIdea, MELEE_EXAMPLE, MELEE_PARTS, MELEE_SUMMARY, MELEE_TOPICS, meleePart, ownTopics, parseGuide, parseOwnGuide, rulesTemplate, withOwnRules } from "./guides";
 
 /** The app's src folder, found from where the tests run (app/ or the repository). */
 const appSrc = (() => {
@@ -12,14 +12,16 @@ const appSrc = (() => {
   }
 })();
 const builtin = join(appSrc, "builtin");
-const tools = new Set(readdirSync(builtin, { withFileTypes: true }).filter((d) => d.isDirectory()).flatMap((d) => {
-  const manifest = JSON.parse(readFileSync(join(builtin, d.name, "extension.json"), "utf8")) as { contributes?: { mcpTools?: { name: string }[] } };
-  return (manifest.contributes?.mcpTools ?? []).map((t) => t.name);
+interface Schema { type?: string | string[]; enum?: unknown[]; required?: string[]; properties?: Record<string, Schema>; items?: Schema }
+const declared = new Map(readdirSync(builtin, { withFileTypes: true }).filter((d) => d.isDirectory()).flatMap((d) => {
+  const manifest = JSON.parse(readFileSync(join(builtin, d.name, "extension.json"), "utf8")) as { contributes?: { mcpTools?: { name: string; inputSchema: Schema }[] } };
+  return (manifest.contributes?.mcpTools ?? []).map((t) => [t.name, t.inputSchema] as const);
 }));
+const tools = new Set(declared.keys());
 
 test("guides only name tools that exist", () => {
   assert.ok(tools.size > 40);
-  for (const [topic, guide] of Object.entries(GUIDES)) {
+  for (const [topic, guide] of [...Object.entries(GUIDES), ["melee summary", { text: MELEE_SUMMARY }] as const, ["melee example", MELEE_EXAMPLE] as const]) {
     for (const [word] of guide.text.matchAll(/\b[a-z]+_[a-z_]+\b/g)) assert.ok(tools.has(word), `${topic} names ${word}, which is no tool`);
   }
 });
@@ -126,4 +128,49 @@ test("the terrain guide has the faux cliff section, the melee guide the style an
   assert.ok(melee.includes("describe_style") && tools.has("describe_style"));
   assert.ok(melee.includes("fairness_report") && tools.has("fairness_report"));
   assert.ok(melee.includes("list_drops") && tools.has("list_drops"));
+});
+
+test("the melee guide says how to find the tileset's own Mercenary Camp", () => {
+  assert.match(meleePart("melee economy")!, /list_objects with kind units, scope game, filter nmr and\s+tileset map/);
+});
+
+test("melee is one page, and its parts hold the whole guide: no heading left out, none twice", () => {
+  assert.ok(MELEE_SUMMARY.length < 5000, `${MELEE_SUMMARY.length}`);
+  assert.ok(MELEE_SUMMARY.startsWith("# ") && !/<!--|https?:/.test(MELEE_SUMMARY));
+  const headings = [...guideSections(GUIDES.melee.text).keys()];
+  assert.ok(headings.length > 10);
+  assert.deepEqual(Object.values(MELEE_PARTS).flat().sort(), headings.sort());
+  for (const topic of MELEE_TOPICS) {
+    assert.ok(MELEE_SUMMARY.includes(`| ${topic} |`), `the summary names ${topic}`);
+    assert.ok(meleePart(topic)!.length > 500, topic);
+  }
+  assert.match(meleePart("Melee  Creeps")!, /^# Melee maps: creeps[\s\S]*## Item drops[\s\S]*\| 23 to 26 \|/);
+  assert.equal(meleePart("melee all"), GUIDES.melee.text);
+  for (const no of ["melee", "melee constructor", "terrain layout", "melee creeps now", ""]) assert.equal(meleePart(no), null, no);
+});
+
+test("the example's calls fit the tools' declared arguments", () => {
+  /** What is wrong with a value for a schema, as far as names, kinds and choices go. */
+  const wrong = (v: unknown, s: Schema, at: string): string[] => {
+    const kind = Array.isArray(v) ? "array" : typeof v, kinds = s.type === undefined ? null : [s.type].flat();
+    if (kinds && !kinds.includes(kind) && !(kind === "number" && kinds.includes("integer") && Number.isInteger(v))) return [`${at} is ${kind}`];
+    if (s.enum && !s.enum.includes(v)) return [`${at} is ${String(v)}`];
+    if (Array.isArray(v)) return s.items ? v.flatMap((x, i) => wrong(x, s.items!, `${at}[${i}]`)) : [];
+    if (kind !== "object" || !s.properties) return [];
+    return [...(s.required ?? []).filter((k) => !(k in (v as object))).map((k) => `${at} lacks ${k}`),
+      ...Object.entries(v as object).flatMap(([k, x]) => (s.properties![k] ? wrong(x, s.properties![k], `${at}.${k}`) : [`${at} has ${k}`]))];
+  };
+  const calls = exampleCalls(MELEE_EXAMPLE.text);
+  assert.ok(calls.length > 15);
+  for (const [name, args] of calls) assert.deepEqual(wrong(args, declared.get(name) ?? { type: "no such tool" }, name), []);
+  // Control: a wrong name, kind and choice are seen.
+  assert.equal(wrong({ mode: "dig", tile: 3, layer: 1 }, { type: "object", properties: { mode: { enum: ["raise"] }, tile: { type: "string" } } }, "t").length, 3);
+});
+
+test("the terrain guide explains shorelines, theme and the order that keeps edits fast", () => {
+  const terrain = GUIDES.terrain.text;
+  assert.match(terrain, /## Shorelines[\s\S]*Raise the bank above the surface[\s\S]*spread/);
+  assert.match(terrain, /## Theme[\s\S]*landmark is several props/);
+  for (const text of [terrain, GUIDES.melee.text, MELEE_SUMMARY]) assert.match(text, /Finish the ground before you place\s+objects[;:] each terrain edit gets slower with every object standing on it/);
+  for (const text of [terrain, GUIDES.melee.text]) assert.match(text, /ZWca \(Coral Arch\)[\s\S]{0,80}blocks 18 x 12 pathing cells/);
 });

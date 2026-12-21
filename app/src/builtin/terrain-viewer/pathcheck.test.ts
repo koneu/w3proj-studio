@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { mulberry32 } from "../../lib/testhelpers/testutil";
 import { DEFAULT_UNIT_SIZE, checkPath, checkRoute, clearance, findPockets, nearestObject, type Grid } from "./pathcheck";
 
 /** A grid from rows, north last in the text order given: "#" is blocked. Row 0 is the south. */
@@ -45,7 +46,8 @@ test("a gap is measured, and the tightest place is found", () => {
   const r = checkPath(gapped(5), at(4, 15), at(26, 15), 16);
   assert.equal(r.walkable, true);
   assert.equal(r.narrowest?.width, 5 * 32);
-  assert.deepEqual(r.narrowest?.at, at(15, 15));
+  // The unit's middle there: on the border of two cells.
+  assert.deepEqual(r.narrowest?.at, [16 * 32, 16 * 32]);
 });
 
 test("a gap too small for a big unit says what would fit", () => {
@@ -76,7 +78,9 @@ test("a diagonal between two blocks isn't a way through", () => {
 test("blocked or outside ends are said to be", () => {
   const inside = checkPath(grid(["#..", "...", "..."]), at(0, 0), at(2, 2), 16);
   assert.match(inside.problem ?? "", /start is inside something/);
-  assert.deepEqual(inside.nearestFree, at(1, 0));
+  // All three cells beside it are as near: the one with the shortest walk from the other end.
+  assert.deepEqual(inside.nearestFree, at(1, 1));
+  assert.deepEqual(checkPath(grid(["#..", "...", "..."]), at(0, 0), at(0, 0), 16).nearestFree, at(1, 0), "no open end to come from: the first beside it");
   assert.match(checkPath(grid(open(3, 3)), at(0, 0), [9999, 0], 16).problem ?? "", /end is outside/);
 });
 
@@ -207,4 +211,50 @@ test("the game's answer (map 30, played 2026-11-22): a Footman (31) gets through
   assert.equal(way(wallWithGap(2), 16).walkable, true, "a Peasant takes 64");
   assert.equal(way(wallWithGap(2), 48).walkable, false, "a ship (48) needs 96");
   assert.equal(way(wallWithGap(3), 48).walkable, true);
+});
+
+test("a way and its mirrored twin get the same answer, for every size of unit and for a route", () => {
+  const w = 60, middle = w * 16;
+  let compared = 0, ways = 0;
+  for (let seed = 1; seed <= 60; seed++) {
+    const r = mulberry32(seed), blocked = new Uint8Array(w * w);
+    for (let k = 0; k < 22; k++) {
+      const x = Math.floor(r() * w), y = Math.floor(r() * w), side = 2 + Math.floor(r() * 5);
+      for (let j = y; j < Math.min(w, y + side); j++) for (let i = x; i < Math.min(w, x + side); i++) blocked[j * w + i] = blocked[(w - 1 - j) * w + w - 1 - i] = 1;
+    }
+    const g = { blocked, width: w, height: w, offsetX: -middle, offsetY: -middle };
+    // On the borders of cells, as most places are, and inside them.
+    const step = seed % 2 ? 32 : 10, place = () => Math.round((r() * 1700 - 850) / step) * step;
+    const from: [number, number] = [place(), place()], to: [number, number] = [place(), place()], twin = (p: [number, number]): [number, number] => [-p[0], -p[1]];
+    for (const size of [16, 31, 48, 72]) {
+      const pick = (q: { walkable: boolean; length?: number; narrowest?: { width: number }; widestWay?: number; largestUnitThatFits?: number }) => [q.walkable, q.length, q.narrowest?.width, q.widestWay, q.largestUnitThatFits];
+      const a = checkPath(g, from, to, size), b = checkPath(g, twin(from), twin(to), size);
+      assert.deepEqual(pick(a), pick(b), `seed ${seed}, size ${size}`);
+      assert.deepEqual(pick(checkRoute(g, [from, to], size, 700)), pick(checkRoute(g, [twin(from), twin(to)], size, 700)), `route, seed ${seed}, size ${size}`);
+      compared++;
+      if (a.walkable) ways++;
+    }
+  }
+  assert.ok(ways > 40 && ways < compared, `both kinds are among them: ${ways} of ${compared} walkable`);
+});
+
+test("a unit's square doesn't hang over the map's edge, on any side", () => {
+  // A way 1 cell wide along each edge.
+  const w = 20, ring = (x: number, y: number) => x === 0 || y === 0 || x === w - 1 || y === w - 1;
+  const g = grid(Array.from({ length: w }, (_, y) => Array.from({ length: w }, (_, x) => (ring(x, y) ? "." : "#")).join("")));
+  for (const [a, b] of [[at(2, 0), at(17, 0)], [at(2, 19), at(17, 19)], [at(0, 2), at(0, 17)], [at(19, 2), at(19, 17)]]) assert.equal(checkPath(g, a, b, 31).walkable, false);
+});
+
+test("beside a mine the place to stand is on the side the unit comes from, mirrored for a mirrored way", () => {
+  const w = 60, h = 40, blocked = new Uint8Array(w * h);
+  for (const [cx, cy] of [[30, 8], [30, 32]]) for (let y = cy - 4; y < cy + 4; y++) for (let x = cx - 4; x < cx + 4; x++) blocked[y * w + x] = 1;
+  const g = { blocked, width: w, height: h, offsetX: 0, offsetY: 0 };
+  const to = (from: [number, number], mine: [number, number]) => {
+    const first = checkPath(g, from, mine, 31);
+    assert.ok(!first.walkable && first.nearestFree, "a mine stands in its own way");
+    return { free: first.nearestFree!, length: checkPath(g, from, first.nearestFree!, 31).length! };
+  };
+  const west = to([10 * 32 + 16, 20 * 32 + 16], [30 * 32, 8 * 32]), east = to([49 * 32 + 16, 19 * 32 + 16], [30 * 32, 32 * 32]);
+  assert.ok(west.free[0] < 30 * 32 && east.free[0] > 30 * 32, `each on its own side: ${west.free} and ${east.free}`);
+  assert.ok(Math.abs(west.length - east.length) <= 64, `walks ${west.length} and ${east.length}`);
 });

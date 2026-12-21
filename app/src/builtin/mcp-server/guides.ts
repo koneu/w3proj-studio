@@ -2,7 +2,9 @@
 // in our own words, each with its sources in a comment at the top. A user adds rules of their own in
 // the app's config folder: those are attached to the guide, and win.
 
+import example from "./guides/example.md?raw";
 import melee from "./guides/melee.md?raw";
+import meleeSummary from "./guides/melee-summary.md?raw";
 import spells from "./guides/spells.md?raw";
 import terrain from "./guides/terrain.md?raw";
 
@@ -25,6 +27,44 @@ export function parseGuide(raw: string): Guide {
 }
 
 export const GUIDES: Record<string, Guide> = { terrain: parseGuide(terrain), spells: parseGuide(spells), melee: parseGuide(melee) };
+
+/** The melee guide is long: read_guide gives one page for "melee" and the rest by part. */
+export const MELEE_SUMMARY = `${stripComments(meleeSummary)}\n`;
+export const MELEE_EXAMPLE = parseGuide(example);
+
+/** The melee guide's parts, by the word after "melee": the headings of guides/melee.md each holds. "Order of work" is in the summary, and
+ *  every heading is in a part (guides.test.ts). */
+export const MELEE_PARTS: Record<string, readonly string[]> = {
+  mistakes: ["How to read this guide", "The mistakes to avoid first"],
+  layout: ["Size and layout", "Choosing a kind of map", "Paths"],
+  economy: ["Gold", "Lumber", "Neutral buildings"],
+  creeps: ["Creeps", "Item drops"],
+  terrain: ["Terrain", "Order of work"],
+  checks: ["Checks before calling it finished", "When a check fails", "When a rule can't be met"],
+};
+
+/** The calls a guide's ```json blocks show, in order: one a line, ["tool", {arguments}]. */
+export function exampleCalls(text: string): [string, Record<string, unknown>][] {
+  return [...text.matchAll(/^```json\r?\n([\s\S]*?)^```/gm)].flatMap((m) => m[1].trim().split(/\n(?=\[")/).map((l) => JSON.parse(l) as [string, Record<string, unknown>]));
+}
+
+/** A guide's sections by heading (their text with it). */
+export function guideSections(text: string): Map<string, string> {
+  return new Map(text.split(/^(?=## )/m).slice(1).map((s) => [s.slice(3, s.indexOf("\n")).trim(), `${s.trim()}\n`]));
+}
+
+/** What read_guide can be asked for besides the guides themselves. */
+export const MELEE_TOPICS = [...Object.keys(MELEE_PARTS), "example", "all"].map((p) => `melee ${p}`);
+
+/** A part of the melee guide (one of MELEE_TOPICS, in any case); null for anything else. */
+export function meleePart(topic: string): string | null {
+  const part = /^melee\s+(\w+)$/i.exec(topic.trim())?.[1].toLowerCase();
+  if (part === "all") return GUIDES.melee.text;
+  if (part === "example") return MELEE_EXAMPLE.text;
+  if (!part || !Object.hasOwn(MELEE_PARTS, part)) return null;
+  const sections = guideSections(GUIDES.melee.text);
+  return `# Melee maps: ${part}\n\n${MELEE_PARTS[part].map((h) => sections.get(h) ?? "").join("\n")}`;
+}
 
 /** Starting points for a melee map. Left alone, an AI builds the same map every time, and each chat
  *  starts fresh, so a guide can't ask it to vary: read_guide picks one by chance. */

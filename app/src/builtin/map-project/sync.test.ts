@@ -46,6 +46,7 @@ function fakeApp(opts: { during?: (switchTo: (root: string) => void) => void; wo
       },
       listen: async (name: string, fn: (e: unknown) => unknown) => { listeners.set(name, fn); return none; },
     },
+    mcp: { registerTool: () => none },
     commands: {
       execute: async (id: string) => { log.push(`command ${id} on ${current?.root}`); },
       register: (id: string, fn: (...a: unknown[]) => Promise<unknown>) => { commands.set(id, fn); return none; },

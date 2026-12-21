@@ -365,8 +365,8 @@ into cliffs, ramps or water no brush would leave. **Check Terrain Seams** (`w3pr
 `check_terrain_seams`) reads the whole terrain as saved, every subterrain whatever is open, and applies the terrain
 brushes' rules where two subterrains meet: a cliff of more than two levels between neighbouring corners and ramp flags
 that don't climb one level are errors, water that steps within a tile a warning. It lists each corner with its
-subterrain and changes nothing. `w3proj pack` of a split project runs it first and refuses on errors (and when the check
-can't run: it needs Node.js); `--allow-seam-issues` packs anyway and says so. To run it after every git merge that
+subterrain and changes nothing. `w3proj pack` of a project with two subterrains or more runs it first and refuses on
+errors (and when the check can't run: it needs Node.js); one subterrain has no seams, so its pack skips the check; `--allow-seam-issues` packs anyway and says so. To run it after every git merge that
 brought together changes of two subterrains (or of `terrain.json`), install the opt-in hook once per clone:
 `w3proj terrain merge-hook MyMap/` writes `post-merge` into the repository's hooks folder (worktrees and
 `core.hooksPath` followed; Git for Windows runs it with its sh); it only reports. The same hook runs Check Trigger

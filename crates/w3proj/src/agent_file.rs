@@ -66,12 +66,14 @@ const MAP_LAYOUT: &str = "## Layout
   - `war3map.wts`: the map's string table. Other files refer to its entries as `TRIGSTR_<number>`.
 ";
 
-const TERRAIN_FLAT: &str = "  - `war3map.w3e.txt`: the terrain (a grid of corners; row 0 is the south row).
+const TERRAIN_FLAT: &str = "  - `war3map.w3e.txt`: the terrain (a grid of corners; row 0 is the south row). Equal values side by side are written
+    as `value*count`: `0*64` is 64 zeros, not a product.
 ";
 
 const TERRAIN_SPLIT: &str = "  - `terrain/`: the terrain in subterrains (rectangles). `terrain/terrain.json` has the canvas and the rectangles,
     `terrain/<folder>/terrain.txt` one subterrain's corners, `doodads.json`, `units.json` and `regions.json` the objects
-    placed in it. Split and merge with `w3proj terrain split` and `w3proj terrain merge`.
+    placed in it. In `terrain.txt` equal values side by side are written as `value*count`: `0*64` is 64 zeros, not a
+    product. Split and merge with `w3proj terrain split` and `w3proj terrain merge`.
 ";
 
 const MAP_LAYOUT_2: &str = "  - `triggers/`: the triggers, one file per trigger (`.gui.json` GUI, `.j` / `.lua` / `.vjass` custom text, `.comment.json`),
@@ -107,6 +109,16 @@ const DERIVED: &str = "## Derived files: do not edit by hand
 ";
 
 const RULES: &str = "
+## The commands
+
+- `w3proj` comes with W3Proj Studio and may not be on the PATH. It is in the app's install folder: on Windows
+  `%LOCALAPPDATA%\\W3Proj Studio\\w3proj.exe` unless another folder was chosen when installing.
+- `w3proj rebuild` and `w3proj check` need Node.js 22 or newer, and so does `w3proj pack` when the terrain has two
+  subterrains or more (it checks their seams); with one it can pack without Node.js and warns about what it left out.
+  The environment variable `W3PROJ_NODE` names a node that isn't on the PATH.
+- To connect an AI client to a running W3Proj Studio, use the app's command \"MCP: Copy Client Setup\"; it copies what the
+  client's settings need.
+
 ## Rules
 
 - `war3map.wts`: never change the numbers (`TRIGSTR_<n>`) by hand, other files point at them. Change a string's text
@@ -179,10 +191,11 @@ fn fnv(text: &str) -> u64 {
 
 /// Hashes (`fnv`, line ends as `\n`) of the texts earlier versions generated, for Flat, Split and Campaign each.
 /// Add the old texts' hashes here whenever a template changes; never remove one.
-const EARLIER: [u64; 9] = [
+const EARLIER: [u64; 12] = [
     0xb165_3f59_42a4_fe2d, 0xb096_5f45_d326_9d83, 0x5bd5_91e2_1111_df82, // a36f92c9: the first template
     0xb713_3a70_b839_fc76, 0xb9d0_47cb_d84d_b080, 0x90b4_ed06_3252_3a67, // 1081399b: --replace-script named
     0xf9ae_00f4_e438_5c24, 0xd1e3_9431_04fc_8d9e, 0xf7a5_3ea4_8121_6885, // 59499b68: objects, one file each
+    0x4145_b1ef_cd05_ab87, 0xae01_7a01_c2f6_1819, 0xce43_0f8a_00f0_1546, // 07fa0fb4: local files in build/
 ];
 
 /// Whether `file`'s text is one the generator made, now or earlier.
