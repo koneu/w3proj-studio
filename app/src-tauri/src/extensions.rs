@@ -11,6 +11,22 @@ pub struct ExternalExtension {
     pub source: &'static str,
     pub manifest: Value,
     pub main_source: Option<String>,
+    /// Why its extension.json can't be used; `manifest` then only names it, by its folder.
+    pub error: Option<String>,
+}
+
+/// An extension's manifest (a UTF-8 byte order mark before it is fine): JSON, an object, with an id. None: no such file.
+fn read_manifest(file: &Path) -> Option<Result<Value, String>> {
+    let text = match std::fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) => return Some(Err(format!("extension.json can't be read: {e}"))),
+    };
+    Some(match serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')) {
+        Err(e) => Err(format!("extension.json isn't valid JSON: {e}")),
+        Ok(v) if v.get("id").and_then(Value::as_str).is_none_or(str::is_empty) => Err("extension.json has no \"id\"".into()),
+        Ok(v) => Ok(v),
+    })
 }
 
 /// The file an extension's `main` names, when it is inside the extension's folder `dir`: a relative path without `..`,
@@ -34,11 +50,13 @@ pub fn scan(dir: &Path, source: &'static str, out: &mut Vec<ExternalExtension>) 
     let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
     dirs.sort();
     for d in dirs {
-        let Ok(text) = std::fs::read_to_string(d.join("extension.json")) else {
-            continue;
-        };
-        let Ok(manifest) = serde_json::from_str::<Value>(&text) else {
-            continue;
+        let Some(read) = read_manifest(&d.join("extension.json")) else { continue };
+        let (manifest, error) = match read {
+            Ok(manifest) => (manifest, None),
+            Err(e) => {
+                let name = d.file_name().unwrap_or_default().to_string_lossy();
+                (serde_json::json!({ "id": name, "name": name, "version": "" }), Some(e))
+            }
         };
         let main = manifest
             .get("main")
@@ -50,6 +68,7 @@ pub fn scan(dir: &Path, source: &'static str, out: &mut Vec<ExternalExtension>) 
             source,
             manifest,
             main_source: main,
+            error,
         });
     }
 }
@@ -198,6 +217,26 @@ mod tests {
         let mut out = Vec::new();
         scan(&dir.join("exts"), "project", &mut out);
         assert_eq!(out[0].main_source.as_deref(), Some("export function activate() {}"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_extension_json_with_a_byte_order_mark_is_read_and_a_broken_one_is_listed_with_why() {
+        let dir = folder("broken");
+        let exts = dir.join("exts");
+        std::fs::write(exts.join("one/extension.json"), "\u{feff}{\"id\":\"one\",\"main\":\"main.js\"}").unwrap();
+        for (name, text) in [("three", "{ \"id\": "), ("two", "{\"name\":\"no id\"}")] {
+            std::fs::create_dir_all(exts.join(name)).unwrap();
+            std::fs::write(exts.join(name).join("extension.json"), text).unwrap();
+        }
+        std::fs::create_dir_all(exts.join("zero")).unwrap();
+        let mut out = Vec::new();
+        scan(&exts, "user", &mut out);
+        let ids: Vec<_> = out.iter().map(|e| e.manifest["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["one", "three", "two"], "a folder without an extension.json is none");
+        assert!(out[0].error.is_none() && out[0].main_source.is_some());
+        assert!(out[1].error.as_deref().unwrap().contains("isn't valid JSON"));
+        assert!(out[2].error.as_deref().unwrap().contains("no \"id\""));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -12,6 +12,8 @@ export interface ExtensionRecord {
   disabled: boolean;
   activating?: Promise<void>;
   error?: string;
+  /** Why its extension.json can't be used: it is listed with that, contributes nothing and never activates. */
+  broken?: string;
   ctx?: ExtensionContext;
   /** Its module, once loaded (for deactivate()). */
   module?: ExtensionModule;
@@ -24,6 +26,8 @@ interface ExternalExtension {
   source: "user" | "project";
   manifest: ExtensionManifest;
   main_source: string | null;
+  /** Why its extension.json can't be used: `manifest` then only names it (by its folder). */
+  error?: string | null;
 }
 
 /** Loads extension manifests, applies their contributions and activates
@@ -57,6 +61,11 @@ export class ExtensionHost {
       if (!ext.manifest?.id) continue;
       if (this.extensions.some((e) => e.manifest.id === ext.manifest.id)) {
         this.log(`skipping ${ext.manifest.id} from ${ext.dir}: an extension with that id is already loaded`);
+        continue;
+      }
+      if (ext.error) {
+        this.log(`${ext.dir} can't be loaded: ${ext.error}`);
+        this.extensions.push({ manifest: ext.manifest, source: ext.source, dir: ext.dir, load: async () => ({ activate() {} }), active: false, disabled: this.isDisabled(ext.manifest.id), error: ext.error, broken: ext.error });
         continue;
       }
       const load = async (): Promise<ExtensionModule> => {
@@ -118,7 +127,8 @@ export class ExtensionHost {
   async enable(e: ExtensionRecord): Promise<void> {
     if (!e.disabled) return;
     e.disabled = false;
-    e.error = undefined;
+    e.error = e.broken;
+    if (e.broken) return;
     e.activating = undefined;
     this.contributions.add(e.manifest.id, ...(this.contribute(e) ?? []));
     this.log(`enabled ${e.manifest.id}`);
@@ -164,26 +174,35 @@ export class ExtensionHost {
     return this.services.get(id) as T;
   }
 
-  /** Activates the extensions `e` depends on; throws naming a missing or
+  /** Whether `id` is `target` or depends on it, by the manifests. */
+  private dependsOn(id: string, target: string, seen = new Set<string>()): boolean {
+    if (id === target) return true;
+    if (seen.has(id)) return false;
+    seen.add(id);
+    const deps = this.extensions.find((x) => x.manifest.id === id)?.manifest.extensionDependencies ?? [];
+    return deps.some((d) => this.dependsOn(d, target, seen));
+  }
+
+  /** Activates the extensions `e` depends on. A loop is told by the manifests before anything waits: two of its members
+   *  started side by side would each wait for the other. Throws naming a missing or
    *  disabled one. */
-  private async activateDependencies(e: ExtensionRecord, chain: ReadonlySet<string>) {
+  private async activateDependencies(e: ExtensionRecord) {
     for (const id of e.manifest.extensionDependencies ?? []) {
-      if (chain.has(id)) throw new Error(`requires ${id}, which depends on it (dependency cycle)`);
+      if (this.dependsOn(id, e.manifest.id)) throw new Error(`requires ${id}, which depends on it (dependency cycle)`);
       const dep = this.extensions.find((x) => x.manifest.id === id);
       if (!dep) throw new Error(`requires ${id}, which isn't installed`);
       if (dep.disabled) throw new Error(`requires ${dep.manifest.name} (${id}), which is disabled`);
-      await this.activate(dep, chain);
+      await this.activate(dep);
       if (dep.error) throw new Error(`requires ${id}, which failed to activate`);
     }
   }
 
-  activate(e: ExtensionRecord, chain?: ReadonlySet<string>): Promise<void> {
-    const next = new Set(chain);
-    next.add(e.manifest.id);
+  activate(e: ExtensionRecord): Promise<void> {
+    if (e.broken) return Promise.resolve();
     e.activating ??= (async () => {
       const started = performance.now();
       try {
-        await this.activateDependencies(e, next);
+        await this.activateDependencies(e);
         const mod = await e.load();
         e.module = mod;
         e.ctx = { extensionId: e.manifest.id, extensionPath: e.dir, subscriptions: [] };
