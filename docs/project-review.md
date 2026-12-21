@@ -26,14 +26,14 @@ something not checked.
   - Fixed: Update References leaves a file whose open conflicts may bring the old number in, says to settle them first,
     and keeps the renumbering listed so it can be run again. The new test covers strings; it failed before the fix.
 
-- [ ] **R14. A failed save of regions, cameras or pathing overrides is treated as saved.** (by code)
+- [x] **R14. A failed save of regions, cameras or pathing overrides is treated as saved.** (by code)
   - Where: [saveflow.ts:367-378](../app/src/builtin/terrain-viewer/saveflow.ts#L367-L378), [savemark.ts](../app/src/builtin/terrain-viewer/savemark.ts) (`saveSnapshot`)
   - What happens: the terrain save writes the map files and marks the tab saved. Only then does it save the Regions,
     Cameras and Pathing tools' files. If one of those writes fails (file locked, disk full, rejected content), an error
     message appears, but the tab stays marked as saved and the save counts as successful. Closing the tab asks
     nothing; choosing Save in the close question closes it straight after the failure. The edits are lost.
-  - Fix: after the tools have saved, set the tab unsaved again and make the save fail if any of them failed. Add a
-    test with a tool whose save rejects.
+  - Fixed: the save fails and the tab stays unsaved until a later save succeeds, also after undo and redo. The other
+    tools' files are still saved. Tested at the level of the save helper, not by a failing save in the running app.
 
 ### Medium
 

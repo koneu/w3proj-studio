@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { SaveMark, Stale, saveSnapshot, serial } from "./savemark";
+import { SaveMark, Stale, saveGroups, saveSnapshot, serial } from "./savemark";
 
 test("an edit made while a save is in flight stays dirty", () => {
   const m = new SaveMark();
@@ -172,4 +172,25 @@ test("Stale: an edit during the draw, then a later clean from a newer snapshot, 
   s.clear(first);
   s.clear(s.take());
   assert.equal(s.isSet(), false);
+});
+
+test("a tool group whose save fails leaves the tab unsaved until a save succeeds; the other groups are saved", async () => {
+  const m = new SaveMark();
+  const take = () => saveSnapshot(m, { at: () => 2, take: () => 0, write: async () => {}, saved: () => {} });
+  let broken = true;
+  const saved: string[] = [];
+  const groups = [
+    { save: async () => { if (broken) throw new Error("disk full"); saved.push("regions"); } },
+    { save: async () => { saved.push("cameras"); } },
+    {},
+  ];
+  await take();
+  assert.deepEqual((await saveGroups(m, groups, () => {})).map((e) => (e as Error).message), ["disk full"]);
+  assert.deepEqual(saved, ["cameras"]);
+  // Undo and redo don't make it look saved either.
+  for (const at of [0, 1, 2, 3]) assert.equal(m.isDirty(at), true, `position ${at}`);
+  broken = false;
+  await take();
+  assert.deepEqual(await saveGroups(m, groups, () => {}), []);
+  assert.equal(m.isDirty(2), false);
 });
