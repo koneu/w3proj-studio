@@ -4,7 +4,7 @@
 //!
 //! **Set up** writes a block of lines between [`BEGIN`] and [`END`] into the project's own `.gitattributes`
 //! (`<pattern> merge=w3proj` for the files the driver merges by entry; everything else keeps git's own merge), and
-//! `merge.w3proj.name` / `merge.w3proj.driver` into the repository's own config (`git config --local`): the driver is
+//! `merge.w3proj.name` / `merge.w3proj.driver` / `merge.w3proj.recursive` into the repository's own config (`git config --local`): the driver is
 //! `'<w3proj>' merge-file %O %A %B %P`, the program with forward slashes in sh's single quotes (git runs a driver
 //! through sh, Git for Windows through its own). Studio refuses a repository whose own config names a program git
 //! would run ([`crate::tools::check_repo_config`]); this one line is let through when it names the w3proj next to
@@ -14,7 +14,8 @@
 //! renumbered): in the files the merged branch changed since the merge base (MERGE_HEAD, CHERRY_PICK_HEAD, REBASE_HEAD
 //! or REVERT_HEAD against HEAD) every reference to the old number points at the new one, unless the current branch's
 //! version of that file refers to the old number too (then it can't be told whose object is meant: left as it is and
-//! said). In a campaign, a chapter's renumbered entry's references follow in that chapter's files only
+//! said). A file with open conflicts whose incoming side refers to the old number is left until they are settled, and
+//! the entry stays listed until then. In a campaign, a chapter's renumbered entry's references follow in that chapter's files only
 //! (`maps/<chapter>/…`); the campaign's own in its own files (a chapter's file naming the old string number is said).
 //! The block names the campaign's chapters one by one, so set-up runs again after a chapter was added.
 
@@ -209,6 +210,9 @@ pub fn setup(project: &Path, program: &str, remove: bool) -> CmdResult<Setup> {
     }
     git_out(project, &["config", "--local", &format!("merge.{NAME}.name"), "W3Proj Studio: unpacked map files by entry"], false)?;
     git_out(project, &["config", "--local", &format!("merge.{NAME}.driver"), &driver], false)?;
+    // Two merge bases are merged first, into a file nobody sees: the driver would list that merge's conflicts as the
+    // user's. git's binary driver takes one side's whole file there, which stays valid.
+    git_out(project, &["config", "--local", &format!("merge.{NAME}.recursive"), "binary"], false)?;
     let action = if found.is_some() { "updated" } else { "installed" };
     Ok(Setup {
         action,
@@ -223,19 +227,121 @@ pub fn setup(project: &Path, program: &str, remove: bool) -> CmdResult<Setup> {
     })
 }
 
+/// The merge git runs the driver for (`cwd`: the folder it runs it in): HEAD, and the commit `git merge` names in its
+/// environment (`GITHEAD_<commit>`; MERGE_HEAD is written only once the merge stopped).
+pub fn origin(cwd: &Path) -> side::Origin {
+    let mut named = std::env::vars_os().filter_map(|(k, _)| k.to_str()?.strip_prefix("GITHEAD_").map(str::to_ascii_lowercase));
+    let incoming = named.next().filter(|_| named.next().is_none());
+    side::Origin { head: head(cwd), incoming }
+}
+
+fn head(project: &Path) -> Option<String> {
+    git_out(project, &["rev-parse", "-q", "--verify", "HEAD^{commit}"], true).ok().flatten().map(line)
+}
+
+/// Whether commit `a` is in the history of `b` (or is it).
+fn in_history(project: &Path, a: &str, b: &str) -> bool {
+    git_out(project, &["merge-base", "--is-ancestor", a, b], true).is_ok_and(|o| o.is_some())
+}
+
+/// Whether git holds `file` as HEAD has it: nothing changed, nothing unmerged. False when that can't be told.
+fn unchanged(project: &Path, file: &str) -> bool {
+    let Ok(mut cmd) = crate::tools::git_command(project) else { return false };
+    cmd.args(["status", "--porcelain", "--", &format!(":(literal){file}")]).output().is_ok_and(|o| o.status.success() && o.stdout.is_empty())
+}
+
+/// Whether a commit has these parents (`theirs`: the merged one, when known), on any branch.
+fn committed(project: &Path, was: &str, theirs: Option<&str>) -> bool {
+    let Ok(Some(out)) = git_out(project, &["rev-list", "--all", "--parents", &format!("^{was}")], true) else { return true };
+    String::from_utf8_lossy(&out).lines().any(|l| {
+        let parents: Vec<&str> = l.split(' ').skip(1).collect();
+        parents.contains(&was) && theirs.is_none_or(|t| parents.contains(&t))
+    })
+}
+
+/// What has become of the merge a record comes from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fate {
+    /// Its conflicts are (or may be) in the files.
+    Open,
+    /// It belongs to another branch than the one checked out.
+    Away,
+    /// It was given up (`git merge --abort`, a reset).
+    Gone,
+}
+
+/// `now`: HEAD, `running`: the commit an operation in progress merges in. In doubt a record is open.
+fn fate(project: &Path, file: &str, origin: &side::Origin, now: &str, running: Option<&str>) -> Fate {
+    let Some(was) = origin.head.as_deref() else { return Fate::Open };
+    let theirs = origin.incoming.as_deref();
+    if running.is_some_and(|r| theirs.is_none_or(|t| t == r)) || theirs.is_some_and(|t| in_history(project, t, now)) {
+        return Fate::Open;
+    }
+    if was != now {
+        if !in_history(project, was, now) {
+            return Fate::Away;
+        }
+        // Commits since: a cherry-pick's or a squash's own may be among them.
+        let path = format!(":(literal){file}");
+        let same = git_out(project, &["diff", "--name-only", "--relative", was, "--", &path], true).is_ok_and(|o| o.is_some_and(|o| o.is_empty()));
+        if theirs.is_none() || !same {
+            return Fate::Open;
+        }
+    }
+    // Still changed or unmerged: a squash, a stash.
+    if !unchanged(project, file) {
+        return Fate::Open;
+    }
+    if committed(project, was, theirs) { Fate::Away } else { Fate::Gone }
+}
+
+/// Takes the records of merges given up out of the side file: their conflicts are no longer in the files, and settling
+/// one would write the abandoned branch's value. Returns the files whose records belong to another branch: they stay
+/// in the side file for when it is checked out again, but aren't open here.
+fn sort_out(project: &Path) -> CmdResult<Vec<String>> {
+    let Some(mut side_file) = side::read(project).map_err(|e| e.to_string())? else { return Ok(Vec::new()) };
+    let Some(now) = head(project) else { return Ok(Vec::new()) };
+    let running = incoming(project)?;
+    let before = side_file.files.len();
+    let mut away = Vec::new();
+    side_file.files.retain(|file, r| {
+        let fate = fate(project, file, &r.origin, &now, running.as_deref());
+        if fate == Fate::Away {
+            away.push(file.clone());
+        }
+        fate != Fate::Gone
+    });
+    if side_file.files.len() != before {
+        side::write(project, &side_file).map_err(|e| e.to_string())?;
+    }
+    Ok(away)
+}
+
+/// `settled` with what is left open on this branch only.
+fn here(project: &Path, mut settled: side::Settled) -> CmdResult<side::Settled> {
+    settled.remaining = entries(project)?.len();
+    Ok(settled)
+}
+
 /// The open conflicts and renumbered entries of the project's last merge (none without a side file).
 pub fn entries(project: &Path) -> CmdResult<Vec<side::Entry>> {
-    side::entries(project).map_err(|e| e.to_string())
+    let away = sort_out(project)?;
+    let mut all = side::entries(project).map_err(|e| e.to_string())?;
+    all.retain(|e| !away.contains(&e.file));
+    Ok(all)
 }
 
 /// Settles conflicts of one file as ours or theirs (`side::settle`).
 pub fn settle(project: &Path, file: &str, ids: &[String], choice: Choice) -> CmdResult<side::Settled> {
-    side::settle(project, file, ids, choice).map_err(|e| e.to_string())
+    if sort_out(project)?.iter().any(|f| f == file) {
+        return Err(format!("{file}: its open conflicts belong to a merge on another branch: check that branch out to settle them"));
+    }
+    here(project, side::settle(project, file, ids, choice).map_err(|e| e.to_string())?)
 }
 
 /// Takes a file out of the side file as it is (`side::forget`).
 pub fn forget(project: &Path, file: &str) -> CmdResult<side::Settled> {
-    side::forget(project, file).map_err(|e| e.to_string())
+    here(project, side::forget(project, file).map_err(|e| e.to_string())?)
 }
 
 /// What following the references did.
@@ -263,10 +369,17 @@ fn incoming(project: &Path) -> CmdResult<Option<String>> {
     Ok(None)
 }
 
+/// How often a file's bytes refer to a renumbered entry's old number (a region's: by units' waygates).
+fn refers(bytes: &[u8], r: &merge::Renumbered) -> usize {
+    if r.kind == RefKind::Region { merge::waygates(bytes, r, false).map_or(0, |(n, _)| n) } else { merge::references(bytes, r).len() }
+}
+
 /// Points the references of every renumbered entry at its new number (see the module), and takes the entries whose
 /// references all followed out of the side file.
 pub fn follow_references(project: &Path) -> CmdResult<Followed> {
-    let Some(side_file) = side::read(project).map_err(|e| e.to_string())? else { return Ok(Followed::default()) };
+    let away = sort_out(project)?;
+    let Some(mut side_file) = side::read(project).map_err(|e| e.to_string())? else { return Ok(Followed::default()) };
+    side_file.files.retain(|f, _| !away.contains(f));
     let pending: Vec<(String, merge::Renumbered)> = side_file.files.iter().flat_map(|(f, r)| r.renumbered.iter().map(move |n| (f.clone(), n.clone()))).collect();
     if pending.is_empty() {
         return Ok(Followed::default());
@@ -298,6 +411,14 @@ pub fn follow_references(project: &Path) -> CmdResult<Followed> {
             if elsewhere && !(scope.is_none() && r.kind == RefKind::String) {
                 continue;
             }
+            // A conflict still open there may bring the merged branch's text in later, old number and all: the file is left
+            // (settling needs it as the merge left it), and so is the entry, to follow again once that is settled.
+            let open = side_file.files.get(c).filter(|f| !elsewhere && !f.conflicts.is_empty());
+            if open.is_some_and(|f| refers(f.theirs.as_bytes(), r) > 0) {
+                clean = false;
+                out.ambiguous.push(format!("{c}: its open conflicts may refer to {} {}: settle them first, then update the references again", if region { "region" } else { "number" }, r.from));
+                continue;
+            }
             let bytes = match now.get(c) {
                 Some(b) => b.clone(),
                 None => match std::fs::read(w3proj::paths::join_rel(project, c)) {
@@ -305,7 +426,7 @@ pub fn follow_references(project: &Path) -> CmdResult<Followed> {
                     Err(_) => continue,
                 },
             };
-            let found = if region { merge::waygates(&bytes, r, false).map_or(0, |(n, _)| n) } else { merge::references(&bytes, r).len() };
+            let found = refers(&bytes, r);
             if found == 0 {
                 continue;
             }
@@ -315,7 +436,7 @@ pub fn follow_references(project: &Path) -> CmdResult<Followed> {
                 continue;
             }
             let head = git_out(project, &["cat-file", "blob", &format!("HEAD:{prefix}{c}")], true)?.unwrap_or_default();
-            let in_head = if region { merge::waygates(&head, r, false).map_or(0, |(n, _)| n) } else { merge::references(&head, r).len() };
+            let in_head = refers(&head, r);
             let text = !bytes.contains(&0) && std::str::from_utf8(&bytes).is_ok();
             if in_head > 0 || !text {
                 clean = false;
@@ -338,7 +459,7 @@ pub fn follow_references(project: &Path) -> CmdResult<Followed> {
         w3proj::atomic::write(&w3proj::paths::join_rel(project, c), bytes).map_err(|e| format!("{c} can't be written: {e}"))?;
     }
     out.rewritten = counts.into_iter().collect();
-    out.settled = side::references_followed(project, &followed).map_err(|e| e.to_string())?;
+    out.settled = here(project, side::references_followed(project, &followed).map_err(|e| e.to_string())?)?;
     Ok(out)
 }
 

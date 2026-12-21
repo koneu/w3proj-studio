@@ -29,8 +29,9 @@ function put(path: string, text: string, modified = Date.now()) {
 }
 
 for (const [k, v] of Object.entries(samples)) put(`${ROOT}/${k.slice("./sample/".length)}`, v, T0);
-// The app starts with the sample project open, as it does with the last project of a desktop run.
-put(SETTINGS, JSON.stringify({ recentProjects: [ROOT], "game.askForFolder": false }, null, 2));
+// The app starts with the sample project open, as it does with the last project of a desktop run. No automatic
+// checkpoints: they pack the project, which needs the desktop app, so a visitor would be told of a failure.
+put(SETTINGS, JSON.stringify({ recentProjects: [ROOT], "game.askForFolder": false, "checkpoints.enabled": false }, null, 2));
 
 const enc = new TextEncoder();
 const size = (e: Entry) => enc.encode(e.text).length;

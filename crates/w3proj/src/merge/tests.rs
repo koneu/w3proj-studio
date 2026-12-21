@@ -649,7 +649,7 @@ fn the_driver_records_conflicts_and_settling_takes_them_out() {
     let base = unit(&[SPEED, HP], None);
     let (o, t) = (unit(&[SPEED2, HP], None), unit(&[SPEED3, HP2], None));
     let path = "proj/map/objects/units/custom/h000.json";
-    let d = side::drive(&dir, path, base.as_bytes(), o.as_bytes(), t.as_bytes()).unwrap().unwrap();
+    let d = side::drive(&dir, path, base.as_bytes(), o.as_bytes(), t.as_bytes(), &side::Origin::default()).unwrap().unwrap();
     assert_eq!((d.conflicts, d.file.as_str()), (1, "map/objects/units/custom/h000.json"));
     assert_eq!(d.project, project);
     // What git would write: the merged file, ours' value kept.
@@ -664,20 +664,20 @@ fn the_driver_records_conflicts_and_settling_takes_them_out() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), unit(&[SPEED3, HP2], None));
     assert!(!project.join(side::SIDE_FILE).exists());
     // A file edited since the merge isn't settled.
-    side::drive(&dir, path, base.as_bytes(), o.as_bytes(), t.as_bytes()).unwrap().unwrap();
+    side::drive(&dir, path, base.as_bytes(), o.as_bytes(), t.as_bytes(), &side::Origin::default()).unwrap().unwrap();
     std::fs::write(&file, "edited").unwrap();
     assert!(side::settle(&project, "map/objects/units/custom/h000.json", &["data/mods/umvs".into()], Choice::Ours).unwrap_err().to_string().contains("isn't as the merge left it"));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "edited");
     // Forget takes it out as it is.
     assert!(!side::forget(&project, "map/objects/units/custom/h000.json").unwrap().side_file);
     // A clean merge of the file takes a former record out; a side file that can't be read stops the driver.
-    side::drive(&dir, path, base.as_bytes(), o.as_bytes(), t.as_bytes()).unwrap();
+    side::drive(&dir, path, base.as_bytes(), o.as_bytes(), t.as_bytes(), &side::Origin::default()).unwrap();
     assert!(project.join(side::SIDE_FILE).exists());
-    side::drive(&dir, path, base.as_bytes(), o.as_bytes(), base.as_bytes()).unwrap().unwrap();
+    side::drive(&dir, path, base.as_bytes(), o.as_bytes(), base.as_bytes(), &side::Origin::default()).unwrap().unwrap();
     assert!(!project.join(side::SIDE_FILE).exists());
     std::fs::create_dir_all(project.join("build")).unwrap();
     std::fs::write(project.join(side::SIDE_FILE), "{not json").unwrap();
-    assert!(side::drive(&dir, path, base.as_bytes(), o.as_bytes(), t.as_bytes()).is_err());
+    assert!(side::drive(&dir, path, base.as_bytes(), o.as_bytes(), t.as_bytes(), &side::Origin::default()).is_err());
     assert_eq!(std::fs::read_to_string(project.join(side::SIDE_FILE)).unwrap(), "{not json");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -697,7 +697,7 @@ fn the_driver_gives_a_free_number_of_the_subterrain() {
     std::fs::write(dir.join("map/terrain/east/units.json"), placed("units", &[u(10001, 300.0, -1)])).unwrap();
     let base = placed("units", &[u(10000, 0.0, -1)]);
     let t = placed("units", &[u(10000, 0.0, -1), u(10002, 2.0, -1)]);
-    let d = side::drive(&dir, "map/terrain/main/units.json", base.as_bytes(), o.as_bytes(), t.as_bytes()).unwrap().unwrap();
+    let d = side::drive(&dir, "map/terrain/main/units.json", base.as_bytes(), o.as_bytes(), t.as_bytes(), &side::Origin::default()).unwrap().unwrap();
     assert_eq!(d.renumbered.len(), 1);
     assert_eq!(d.renumbered[0].to, 10003, "10001 is east's");
     assert_eq!(side::entries(&dir).unwrap()[0].kind, "renumbered");
