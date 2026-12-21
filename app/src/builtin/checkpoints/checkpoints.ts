@@ -1,24 +1,32 @@
-// Checkpoints are packed maps named after the time they were made ("My Map 2026-11-05 10-30-00.w3x"
-// in build/checkpoints). Nothing else records them: the names are the list.
+// Checkpoints are packed maps named after the time they were made ("My Map 2026-11-05 10-30-00+0100.w3x"
+// in build/checkpoints). Nothing else records them: the names are the list. The time is the local one with its offset
+// from UTC: without it, an hour comes twice when the clocks go back. Older versions wrote none: read as local time.
 
 import type { FileInfo } from "../../extensions/api";
 
 const two = (n: number) => String(n).padStart(2, "0");
-const STAMP = /(\d{4})-(\d\d)-(\d\d) (\d\d)-(\d\d)-(\d\d)\.\w+$/;
+const STAMP = /(\d{4})-(\d\d)-(\d\d) (\d\d)-(\d\d)-(\d\d)(?:([+-])(\d\d)([0-5]\d))?\.\w+$/;
 
 /** File name of a checkpoint of `output` (the project's packed map) made at `at`. */
 export function checkpointName(output: string, at: Date): string {
   const file = output.split(/[\\/]/).pop() ?? "map.w3x";
   const dot = file.lastIndexOf(".");
   const stem = dot > 0 ? file.slice(0, dot) : file, ext = dot > 0 ? file.slice(dot) : ".w3x";
-  return `${stem} ${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} ${two(at.getHours())}-${two(at.getMinutes())}-${two(at.getSeconds())}${ext}`;
+  const offset = -at.getTimezoneOffset(), minutes = Math.abs(offset);
+  const zone = `${offset < 0 ? "-" : "+"}${two(Math.floor(minutes / 60))}${two(minutes % 60)}`;
+  return `${stem} ${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} ${two(at.getHours())}-${two(at.getMinutes())}-${two(at.getSeconds())}${zone}${ext}`;
 }
 
 /** When a checkpoint was made (ms), null for other files. */
 export function checkpointTime(name: string): number | null {
   const m = STAMP.exec(name);
   if (!m) return null;
-  const [y, mo, d, h, mi, s] = m.slice(1).map(Number);
+  const [y, mo, d, h, mi, s] = m.slice(1, 7).map(Number);
+  if (m[7]) {
+    const zh = Number(m[8]), at = new Date(Date.UTC(y, mo - 1, d, h, mi, s));
+    const real = at.getUTCMonth() === mo - 1 && at.getUTCDate() === d && at.getUTCHours() === h && at.getUTCMinutes() === mi && at.getUTCSeconds() === s;
+    return real && zh <= 14 ? at.getTime() - (m[7] === "-" ? -1 : 1) * (zh * 60 + Number(m[9])) * 60_000 : null;
+  }
   const at = new Date(y, mo - 1, d, h, mi, s);
   // Date rolls 2026-13-45 over to a later day: such a stamp isn't one.
   return at.getFullYear() === y && at.getMonth() === mo - 1 && at.getDate() === d && at.getHours() === h && at.getMinutes() === mi && at.getSeconds() === s ? at.getTime() : null;

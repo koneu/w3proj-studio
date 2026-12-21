@@ -38,6 +38,10 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
   const restoring = new Map<string, number>();
   /** Set by "Don't show again this session" on the warning that automatic checkpoints fail. */
   let muted = false;
+  /** That warning is on the screen: it stays until it is answered, so another one would only pile up below it. */
+  let warned = false;
+  /** The last automatic checkpoint that failed: the next try waits the interval, as after one that was made. */
+  let failedLast: { root: string; at: number } | null = null;
 
   /** What is in the checkpoint folder; none when there is no folder yet. One that can't be read throws: taken for empty, a
    *  restore said the checkpoint kept no .w3proj/, and an automatic checkpoint was due at every look. */
@@ -133,12 +137,16 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     }
   };
 
-  /** An automatic checkpoint that wasn't made is said every time, until the user says it's enough for this session. */
-  const automaticFailed = (e: unknown) => {
+  /** An automatic checkpoint that wasn't made is said every time (once the last warning is closed), until the user says
+   *  it's enough for this session. */
+  const automaticFailed = (root: string, e: unknown) => {
+    failedLast = { root, at: Date.now() };
     out.append(errorText(e));
-    if (muted) return;
+    if (muted || warned) return;
+    warned = true;
     void w3.window.showWarning(`Automatic checkpoint failed: ${errorText(e)}`, "Don't show again this session")
-      .then((c) => { if (c) muted = true; }, () => {});
+      .then((c) => { if (c) muted = true; }, () => {})
+      .finally(() => { warned = false; });
   };
 
   const tick = async () => {
@@ -148,6 +156,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     if (!project || isFilesProject(project) || running || w3.settings.get<boolean>("checkpoints.enabled") === false) return;
     const minutes = w3.settings.get<number>("checkpoints.intervalMinutes") ?? 5;
     const megabytes = w3.settings.get<number>("checkpoints.maxMegabytes") ?? 500;
+    const since = failedLast?.root === project.root ? Date.now() - failedLast.at : -1;
+    if (since >= 0 && since < minutes * 60_000) return;
     let names: string[] = [], unlisted: unknown = null;
     try { names = await list(project.root); } catch (e) { unlisted = e; }
     const newest = newestFirst(names)[0]?.time ?? null;
@@ -155,9 +165,9 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     // for meanwhile is as good as this one.
     if (w3.workspace.project()?.root !== project.root || running) return;
     // When the last one was made can't be told: one at every look would fill the disk, as none is pruned either.
-    if (unlisted !== null) { automaticFailed(unlisted); return; }
+    if (unlisted !== null) { automaticFailed(project.root, unlisted); return; }
     if (checkpointState(w3.workspace.files(), newest, Date.now(), minutes * 60_000, megabytes * 1024 * 1024) !== "due") return;
-    await create(project, false).catch(automaticFailed);
+    await create(project, false).catch((e) => automaticFailed(project.root, e));
   };
 
   /** Puts `.w3proj/` and `unnamed/` back as the checkpoint kept them: what the project has now and the checkpoint doesn't
