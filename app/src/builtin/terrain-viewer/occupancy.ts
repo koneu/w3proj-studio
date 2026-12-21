@@ -138,6 +138,26 @@ export class Occupancy {
     this.cells(fp, x, y, angle, (i) => { this.blocked[i] = 1; });
   }
 
+  /** What keeps the footprint from fitting at (x, y): the taken cell nearest its middle (world units), and which of
+   *  `placed` covers that cell; no `object` where the ground itself does, or something not in `placed`. Null: it fits. */
+  async blockedBy(fp: Footprint, x: number, y: number, angle: number, placed: readonly { entry: Placed; kind: string }[]): Promise<{ at: [number, number]; object?: Placed } | null> {
+    const middle = (i: number): [number, number] => [this.terrain.offsetX + ((i % this.w) + 0.5) * 32, this.terrain.offsetY + (Math.floor(i / this.w) + 0.5) * 32];
+    const gap = (i: number) => { const [cx, cy] = middle(i); return Math.hypot(cx - x, cy - y); };
+    let cell = -1;
+    this.cells(fp, x, y, angle, (i) => { if (this.blocked[i] && (cell < 0 || gap(i) < gap(cell))) cell = i; });
+    if (cell < 0) return null;
+    const at = middle(cell);
+    for (const { entry, kind } of placed) {
+      // The biggest pathing textures are 32 cells: nothing further off reaches here.
+      if (Math.hypot(entry.position[0] - at[0], entry.position[1] - at[1]) > 1024) continue;
+      const own = await this.footprint(entry.id, kind);
+      let covers = false;
+      if (own) this.cells(own, entry.position[0], entry.position[1], entry.angle, (i) => { if (i === cell) covers = true; });
+      if (covers) return { at, object: entry };
+    }
+    return { at };
+  }
+
   /** A copy to mark on without changing this one (a dry run's own objects), sharing the footprints. */
   copy(): Occupancy {
     const o = Object.create(Occupancy.prototype) as Occupancy;

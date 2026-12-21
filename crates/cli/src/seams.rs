@@ -54,13 +54,15 @@ pub fn run(project: &Path, json_out: bool, formats: &[PathBuf]) -> Result<ExitCo
 }
 
 /// The seam check of `w3proj pack`, on the project and its chapter maps (`projects`: place in the pack, folder) whose
-/// terrain is split. Errors stop the pack, and so does a check that can't run (no Node.js, no bundle), unless `allow`
+/// terrain is split into two subterrains or more (one alone has no seams, so it needs no Node.js). Errors stop the pack, and so does a check that can't run (no Node.js, no bundle), unless `allow`
 /// (`--allow-seam-issues`), which tells them as warnings and packs. Warnings are told and never stop it.
 pub fn check_for_pack(projects: &[(String, PathBuf)], allow: bool, formats: &[PathBuf]) -> Result<()> {
     let flag = "--allow-seam-issues packs anyway";
     for (at, dir) in projects {
-        let split = w3proj::terrain_layout::is_split_on_disk(&dir.join(w3proj::project::MAP_DIR)).with_context(|| format!("checking {}", dir.display()))?;
-        if !split {
+        let map_dir = dir.join(w3proj::project::MAP_DIR);
+        let split = w3proj::terrain_layout::is_split_on_disk(&map_dir).with_context(|| format!("checking {}", dir.display()))?;
+        // A layout that can't be read goes on to the check, which says what is wrong with it.
+        if !split || matches!(w3proj::terrain_layout::subterrain_count(&map_dir), Ok(Some(1))) {
             continue;
         }
         let found = match check(dir, formats) {

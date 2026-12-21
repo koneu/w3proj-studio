@@ -52,6 +52,15 @@ pub fn is_split_on_disk(map_dir: &Path) -> Result<bool> {
     decide(Some(&bytes), flat)
 }
 
+/// How many subterrains the project whose `map/` folder this is has, from its layout file alone; None for a flat
+/// project. A layout file that can't be read is an error.
+pub fn subterrain_count(map_dir: &Path) -> Result<Option<usize>> {
+    if !is_split_on_disk(map_dir)? {
+        return Ok(None);
+    }
+    Ok(Some(layout_of(map_dir)?.subterrains.len()))
+}
+
 /// The whole terrain (war3map.w3e bytes) of split-layout project files.
 pub fn assemble(files: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>> {
     let bytes = files.get(LAYOUT_FILE).ok_or_else(|| Error::Project(format!("map/{LAYOUT_FILE} is missing")))?;

@@ -1270,6 +1270,32 @@ fn a_flat_project_packs_as_it_is_and_the_next_unpack_splits_it() {
     assert_eq!(fs::read(&first).unwrap(), fs::read(&third).unwrap());
 }
 
+/// A terrain in one subterrain has no seams: `w3proj pack` doesn't start Node.js for it. Control: with two subterrains
+/// it does, and refuses when Node.js can't be started.
+#[test]
+fn a_pack_of_one_subterrain_needs_no_seam_check() {
+    let dir = workdir("one_subterrain_pack");
+    let map = dir.join("first.w3x");
+    pack(&fixture(), &map);
+    for (name, rects, packs) in [("one", &["all:0,0,5,3"][..], true), ("two", &["w:0,0,2,3", "e:2,0,3,3"][..], false)] {
+        let (project, out) = (dir.join(name), dir.join(format!("{name}.w3x")));
+        unpack_flat(&map, &project);
+        let mut args = vec!["terrain", "split", s(&project)];
+        for r in rects {
+            args.extend(["--rect", r]);
+        }
+        ok(&args);
+        let o = common::w3proj_cmd()
+            .args(["pack", s(&project), "-o", s(&out), "--allow-terrain-only-derived"])
+            .env("W3PROJ_NODE", dir.join("no-such-node"))
+            .output()
+            .unwrap();
+        assert_eq!(o.status.success(), packs, "{name}: {}", text(&o));
+        assert_eq!(out.is_file(), packs, "{name}");
+        assert_eq!(text(&o).contains("seams can't be checked"), !packs, "{name}: {}", text(&o));
+    }
+}
+
 /// `w3proj terrain seams` (the app's Check Terrain Seams, run in Node): two edits of neighbouring subterrains, each fine
 /// alone (a cliff of two levels), merged into a cliff of four across the seam, are reported (exit 1) with both corners
 /// and subterrains; `w3proj pack` refuses them unless --allow-seam-issues, which says so. A flat project has no seams.

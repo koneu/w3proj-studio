@@ -8,7 +8,7 @@ import { MCP_EDITS_SERVICE, type McpEditsService } from "../../extensions/servic
 import { h } from "../../workbench/dom";
 import { editablePath, EditLog } from "./edits";
 import { saveReport } from "./saveReport";
-import { GUIDES, guideTemplate, hasRules, isTopic, layoutIdea, ownTopics, parseOwnGuide, rulesTemplate, withOwnRules } from "./guides";
+import { GUIDES, guideTemplate, hasRules, isTopic, layoutIdea, meleePart, MELEE_SUMMARY, MELEE_TOPICS, ownTopics, parseOwnGuide, rulesTemplate, withOwnRules } from "./guides";
 import { isTerrainText, w3eFromText } from "../../lib/terrain/w3etext";
 import { readTextFile, writeTextFile, wtsStrayLines } from "../../lib/formats/wts";
 import { isNotFoundError } from "../../lib/oserror";
@@ -258,14 +258,16 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       const ownGuide = async (name: string) => parseOwnGuide(await readRules(name));
       if (topic === undefined) {
         const mine = await Promise.all(own.map(async (name) => ({ topic: name, about: (await ownGuide(name)).summary, fromTheUser: true })));
-        return [...Object.entries(GUIDES).map(([name, guide]) => ({ topic: name, about: guide.summary })), ...mine];
+        return [...Object.entries(GUIDES).map(([name, guide]) => ({ topic: name, about: guide.summary, ...(name === "melee" ? { parts: MELEE_TOPICS } : {}) })), ...mine];
       }
       const wanted = typeof topic === "string" ? topic.trim() : "";
       const mine = own.find((name) => name.toLowerCase() === wanted.toLowerCase());
       if (mine) return (await ownGuide(mine)).text;
+      const part = meleePart(wanted);
+      if (part !== null) return withOwnRules(part, await readRules("melee"));
       const guide = GUIDES[wanted];
-      if (!guide) throw new Error(`There's no guide on "${String(topic)}". There are: ${[...Object.keys(GUIDES), ...own].join(", ")}.`);
-      return withOwnRules(wanted === "melee" ? guide.text + layoutIdea(Math.random) : guide.text, await readRules(wanted));
+      if (!guide) throw new Error(`There's no guide on "${String(topic)}". There are: ${[...Object.keys(GUIDES), ...MELEE_TOPICS, ...own].join(", ")}.`);
+      return withOwnRules(wanted === "melee" ? MELEE_SUMMARY + layoutIdea(Math.random) : guide.text, await readRules(wanted));
     }),
     w3.mcp.registerTool("list_edits", () => log.list().map((e) => ({ title: e.title, at: new Date(e.at).toISOString(), files: e.files.map((f) => f.path) }))),
     w3.mcp.registerTool("undo_last_edit", undo),

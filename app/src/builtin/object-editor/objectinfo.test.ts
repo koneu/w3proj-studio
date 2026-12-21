@@ -209,3 +209,9 @@ test("a compact list entry is one line: id, name, whether it blocks", () => {
   // A creep keeps its level, so a camp is picked without knowing levels by heart.
   assert.equal(compactLine({ id: "nwlt", name: "Wolf", creepLevel: 3 }), "nwlt Wolf L3");
 });
+
+test("a compact list entry says when the object would be invisible", () => {
+  assert.equal(compactLine({ id: "YObo", name: "Bones", takesRoom: false, noModel: true }), "YObo Bones open [no model]");
+  assert.equal(compactLine({ id: "nwlt", name: "Wolf", creepLevel: 3, modelOnlyIn: ["DE", "HD"] }), "nwlt Wolf L3 [model only in DE, HD]");
+  assert.equal(compactLine({ id: "LT00", name: "Bridge", modelOnlyIn: ["DE"], variationsWithoutModel: [1, 2] }), "LT00 Bridge [model only in DE; no model for variation 1, 2]");
+});

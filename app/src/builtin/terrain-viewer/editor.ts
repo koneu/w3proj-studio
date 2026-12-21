@@ -319,6 +319,11 @@ export function createTerrainEditor(host: TerrainHost, el: HTMLElement, doc: Edi
   const texInfo = h("div.muted");
   /** The loader's missing textures as last listed (ObjectLoader.missingVersion). */
   let missingListed = 0;
+  /** The placed objects whose model uses a texture. */
+  const textureUsers = (tex: string) => {
+    const models = loader.modelsUsing(tex);
+    return renderer.batches.flatMap((b) => b.instances).filter((i) => i.pick?.placed && models.has(i.pick.model.toLowerCase())).map((i) => i.pick!.placed);
+  };
   /** The view's models and their textures, on the renderer's context: a new one after a lost context came back
    *  (afterRestore), so the modules take it through a getter. */
   const makeLoader = () => new ObjectLoader(renderer.gl, (p) => readFile(w3, doc, p, terrain.tileset), () => {
@@ -329,10 +334,7 @@ export function createTerrainEditor(host: TerrainHost, el: HTMLElement, doc: Edi
     missingListed = loader.missingVersion;
     const list = [...loader.missing];
     // Click: the placed objects whose model uses the texture.
-    const users = (tex: string) => {
-      const models = loader.modelsUsing(tex);
-      return renderer.batches.flatMap((b) => b.instances).filter((i) => i.pick?.placed && models.has(i.pick.model.toLowerCase())).map((i) => i.pick!.placed);
-    };
+    const users = textureUsers;
     // Textures missing in models the map imports are the map's to fix; the game's own models
     // have a few broken references too (the DE Sheep names textures in the wrong folder).
     const mapFiles = new Set(w3.workspace.project() ? w3.workspace.files().map((f) => f.path.replace(/\\/g, "/").toLowerCase()) : []);
@@ -1260,7 +1262,9 @@ export function createTerrainEditor(host: TerrainHost, el: HTMLElement, doc: Edi
   let handed = false;
   const record: OpenedEditor = {
     root: w3.workspace.project()?.root ?? "",
-    handle, ready, screenshot: takeScreenshot, locked: lockedText, partial, resizeHeld: resizeLocked,
+    handle, ready, screenshot: takeScreenshot,
+    missingTextures: () => [...loader.missing].map(([texture, error]) => ({ texture, error, ids: [...new Set(textureUsers(texture).map((p) => p.id))] })),
+    locked: lockedText, partial, resizeHeld: resizeLocked,
     supersede: async () => {
       const was = superseded;
       superseded = true;
