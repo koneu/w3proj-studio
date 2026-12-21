@@ -350,6 +350,15 @@ pub fn run(exe: &str, args: Vec<String>, cwd: &str, guard: Option<&toolrun::Guar
         cmd.args(args);
         (None, None, cmd)
     };
+    // On Windows a program given by its path runs once at a time too: a JassHelper beside another one exits 0 having
+    // written nothing.
+    #[cfg(not(unix))]
+    let _one = if resolved.is_absolute() {
+        let key = std::fs::canonicalize(&resolved).unwrap_or_else(|_| resolved.clone());
+        w3proj::studio_temp().ok().and_then(|folder| toolrun::one_at_a_time(&key, &folder))
+    } else {
+        None
+    };
     #[cfg(not(unix))]
     let mut cmd = program(&resolved.to_string_lossy(), args)?;
     cmd.current_dir(cwd_path);
@@ -1176,5 +1185,30 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&root1);
         let _ = std::fs::remove_dir_all(&root2);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    /// A tool given by its path waits while another process or window runs the same one.
+    #[test]
+    fn a_tool_waits_for_another_run_of_the_same_program() {
+        // A copy under a name of its own, so its lock is only this test's.
+        let dir = std::env::temp_dir().join(format!("w3proj-tools-{}-once", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("tool.exe");
+        std::fs::copy(std::env::var("ComSpec").unwrap(), &exe).unwrap();
+        let held = toolrun::one_at_a_time(&std::fs::canonicalize(&exe).unwrap(), &w3proj::studio_temp().unwrap()).expect("the lock");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (program, cwd) = (exe.to_string_lossy().into_owned(), dir.to_string_lossy().into_owned());
+        let runner = std::thread::spawn(move || tx.send(run(&program, vec!["/c".into(), "exit 3".into()], &cwd, None)).unwrap());
+        assert!(rx.recv_timeout(std::time::Duration::from_millis(500)).is_err(), "it ran beside the other run");
+        drop(held);
+        let r = rx.recv_timeout(std::time::Duration::from_secs(20)).expect("it didn't run once the other had ended").unwrap();
+        assert_eq!(r.code, 3);
+        runner.join().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

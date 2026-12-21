@@ -99,13 +99,15 @@ something not checked.
   - Fixed on `mcp-feedback`: the tests read the expected names from the game's own string tables. Checked on a German
     install only.
 
-- [ ] **R16. Compiling vJASS maps sometimes fails on Windows, probably when JassHelper runs twice at once.** (failure reproduced, cause plausible)
+- [x] **R16. Compiling vJASS maps sometimes fails on Windows when JassHelper runs twice at once.** (reproduced)
   - Where: [tools.rs:338-344](../crates/backend/src/tools.rs#L338-L344), [run.ts:104-106](../app/src/builtin/vjass/run.ts#L104-L106)
   - What happens: `rebuild_replace_script_of_a_vjass_map_compiles_it_and_backs_up_the_old_one` failed in 2 of 3 full
     runs of `rebuild.rs` with "JassHelper exited without writing its output or its errors, 3 times". It passed when only
     the two JassHelper tests ran. The lock that makes such programs take turns is compiled for Unix only. Two projects
     compiling at once, or the app and the command line, may meet this too. It also makes the gate unreliable.
-  - Fix: confirm the cause by running the tests one at a time, then use a lock on Windows as well.
+  - Cause confirmed: alone, JassHelper wrote its output in 8 of 8 runs; two at once in 6 of 12; four at once in 2 of 12.
+    The rest exited with code 0 and no output.
+  - Fixed: the lock works on Windows too, per program. `rebuild.rs` then passed 4 of 4 full runs.
 
 ### Low
 
