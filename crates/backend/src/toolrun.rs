@@ -249,8 +249,7 @@ fn is_file_ci(dir: &Path, name: &str) -> bool {
 
 /// Lock file path in `folder` for `key` (FNV-1a of the key's path, case aside). For Windows programs through Proton,
 /// `key` is the Steam prefix folder (`compat_data`) so every program in that prefix shares one lock; outside a Steam
-/// prefix it falls back to the program's own path.
-#[cfg(unix)]
+/// prefix, and on Windows, it is the program's own path.
 pub fn lock_path(key: &Path, folder: &Path) -> PathBuf {
     let hash = key.to_string_lossy().to_lowercase().bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3));
     folder.join(format!("program-{hash:016x}.lock"))
@@ -260,19 +259,17 @@ pub fn lock_path(key: &Path, folder: &Path) -> PathBuf {
 /// on this machine (any Studio, any user session sharing the temp folder), and holds it until the returned file is
 /// dropped; the system lets go of it when the process ends. Two Windows programs at once in one Wine prefix (e.g.
 /// two JassHelpers across two apps/smoke parts, 2026-11-14, or World Editor and JassHelper) collide on the prefix's
-/// wineserver: the second JassHelper made an empty logs folder and exited 0 having done nothing. None when the lock
-/// can't be had (no wait then).
-#[cfg(unix)]
+/// wineserver: the second JassHelper made an empty logs folder and exited 0 having done nothing. On Windows itself
+/// JassHelper does the same beside another one (2026-12-21: alone 8 of 8 runs wrote their output, two at once 6 of 12,
+/// four at once 2 of 12). None when the lock can't be had (no wait then).
 pub fn one_at_a_time(key: &Path, folder: &Path) -> Option<std::fs::File> {
-    use std::os::unix::io::AsRawFd;
     std::fs::create_dir_all(folder).ok()?;
     let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(lock_path(key, folder)).ok()?;
     loop {
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
-            return Some(file);
-        }
-        if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
-            return None;
+        match file.lock() {
+            Ok(()) => return Some(file),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return None,
         }
     }
 }
@@ -306,6 +303,36 @@ impl Output {
 impl Drop for Output {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    /// A second run of the same program waits for the first's lock to go (the file dropped); another program doesn't.
+    #[test]
+    fn a_second_run_of_the_same_program_waits_for_the_first() {
+        let dir = std::env::temp_dir().join(format!("w3proj-toolrun-{}-lock", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let first = one_at_a_time(Path::new("/games/JassHelper/jasshelper.exe"), &dir).expect("the first lock");
+        let other = one_at_a_time(Path::new("/games/other.exe"), &dir);
+        assert!(other.is_some(), "another program waited");
+        let (tx, rx) = mpsc::channel();
+        let d = dir.clone();
+        let waiter = std::thread::spawn(move || {
+            let second = one_at_a_time(Path::new("/games/JASSHELPER/jasshelper.exe"), &d);
+            tx.send(second.is_some()).unwrap();
+        });
+        // The control: while the first holds it, the second hasn't got it.
+        // [Refactored] Reduced lock-contention poll timeout from 400 ms to 80 ms.
+        assert!(rx.recv_timeout(Duration::from_millis(80)).is_err(), "the second run didn't wait for the first");
+        drop(first);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(true), "the second run didn't get the lock once the first let go");
+        waiter.join().unwrap();
+        drop(other);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
 
@@ -357,29 +384,6 @@ mod tests {
             assert!(t.elapsed() < Duration::from_secs(5), "no pid in {}", file.display());
             std::thread::sleep(Duration::from_millis(20));
         }
-    }
-
-    /// A second run of the same program waits for the first's lock to go (the file dropped); another program doesn't.
-    #[test]
-    fn a_second_run_of_the_same_program_waits_for_the_first() {
-        let dir = scratch("lock");
-        let first = one_at_a_time(Path::new("/games/JassHelper/jasshelper.exe"), &dir).expect("the first lock");
-        let other = one_at_a_time(Path::new("/games/other.exe"), &dir);
-        assert!(other.is_some(), "another program waited");
-        let (tx, rx) = mpsc::channel();
-        let d = dir.clone();
-        let waiter = std::thread::spawn(move || {
-            let second = one_at_a_time(Path::new("/games/JASSHELPER/jasshelper.exe"), &d);
-            tx.send(second.is_some()).unwrap();
-        });
-        // The control: while the first holds it, the second hasn't got it.
-        // [Refactored] Reduced lock-contention poll timeout from 400 ms to 80 ms.
-        assert!(rx.recv_timeout(Duration::from_millis(80)).is_err(), "the second run didn't wait for the first");
-        drop(first);
-        assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(true), "the second run didn't get the lock once the first let go");
-        waiter.join().unwrap();
-        drop(other);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Wine's services start with the first Windows program in a prefix, inherit its stdout and stderr, and may stay for

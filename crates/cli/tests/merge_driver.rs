@@ -526,3 +526,167 @@ fn a_number_both_sides_placed_is_renumbered_and_its_references_follow() {
     ok(git(&root, &["commit", "--no-edit"]), "commit the merge");
     ok(w3proj(&["terrain", "check", "proj"], &root), "no creation number twice");
 }
+
+/// A conflict still open holds this side's text: the merged branch's, which names the old number, comes in when it is
+/// settled. Following the references before that must not count the number as done, or the merged branch's text would
+/// name this side's string.
+#[test]
+fn references_followed_before_a_conflict_is_settled_still_reach_what_settling_brings_in() {
+    if !have_git() {
+        return;
+    }
+    let (_dir, root, proj) = repo("references-first", true);
+    let (info, wts) = (proj.join("map/war3map.w3i.json"), proj.join("map/war3map.wts"));
+    let change = |text: &str, name: &str| {
+        let mut table = fs::read_to_string(&wts).unwrap();
+        table.push_str(&format!("\r\nSTRING 900\r\n{{\r\n{text}\r\n}}\r\n"));
+        fs::write(&wts, table).unwrap();
+        let mut doc = json(&info);
+        doc["name"] = name.into();
+        write_json(&info, &doc);
+    };
+    branch(&root, "theirs", "master");
+    change("their name", "TRIGSTR_900");
+    commit(&root, "theirs");
+    branch(&root, "ours", "master");
+    change("our string", "Our name");
+    commit(&root, "ours");
+    assert!(!git(&root, &["merge", "--no-edit", "theirs"]).status.success());
+
+    let o = w3proj(&["merge-conflicts", "proj", "--references"], &root);
+    assert!(said(&o).contains("map/war3map.w3i.json") && said(&o).contains("settle"), "says what to settle first: {}", said(&o));
+    let side = json(&proj.join("build/merge-conflicts.json"));
+    let to = side["files"]["map/war3map.wts"]["renumbered"][0]["to"].as_u64().unwrap_or_else(|| panic!("the renumbered string is forgotten: {side}"));
+    let o = w3proj(&["merge-conflicts", "proj", "--settle", "map/war3map.w3i.json", "--theirs"], &root);
+    assert!(said(&o).contains("settled: map/war3map.w3i.json"), "{}", said(&o));
+    ok(w3proj(&["merge-conflicts", "proj", "--references"], &root), "follow the references again");
+    assert_eq!(json(&info)["name"], format!("TRIGSTR_{to}"), "the name is the merged branch's string");
+    assert!(!proj.join("build/merge-conflicts.json").exists());
+}
+
+/// Two branches off `master` that give the map another name each (`theirs`, `ours`, the last checked out).
+fn two_names(root: &Path, proj: &Path) -> PathBuf {
+    let info = proj.join("map/war3map.w3i.json");
+    for name in ["theirs", "ours"] {
+        branch(root, name, "master");
+        rename_map(&info, name);
+        commit(root, name);
+    }
+    info
+}
+
+fn rename_map(info: &Path, name: &str) {
+    let mut doc = json(info);
+    doc["name"] = name.into();
+    write_json(info, &doc);
+}
+
+/// What `w3proj merge-conflicts` lists as open.
+fn open(root: &Path) -> String {
+    String::from_utf8_lossy(&w3proj(&["merge-conflicts", "proj"], root).stdout).into_owned()
+}
+
+#[test]
+fn an_aborted_merges_conflicts_are_gone() {
+    if !have_git() {
+        return;
+    }
+    let (_dir, root, proj) = repo("abort", true);
+    let info = two_names(&root, &proj);
+    let settle = || w3proj(&["merge-conflicts", "proj", "--settle", "map/war3map.w3i.json#name", "--theirs"], &root);
+    for (start, abort) in [(["merge", "theirs"], ["merge", "--abort"]), (["cherry-pick", "theirs"], ["cherry-pick", "--abort"]), (["rebase", "theirs"], ["rebase", "--abort"])] {
+        assert!(!git(&root, &start).status.success(), "{start:?}");
+        assert!(open(&root).contains("w3i.json#name"), "{start:?} in progress: listed");
+        ok(git(&root, &abort), "abort");
+        assert!(!settle().status.success(), "{abort:?}: nothing to settle");
+        assert_eq!(json(&info)["name"], "ours", "{abort:?}: the file stays the branch's");
+        assert!(open(&root).contains("no merge conflicts are open"), "{abort:?}: {}", open(&root));
+        // An edit afterwards doesn't bring them back.
+        let before = fs::read(&info).unwrap();
+        rename_map(&info, "edited");
+        assert!(open(&root).contains("no merge conflicts are open"), "{abort:?}, then an edit");
+        fs::write(&info, before).unwrap();
+    }
+    // Aborted with nobody looking, then another branch merged: only that merge's conflicts.
+    assert!(!git(&root, &["merge", "theirs"]).status.success());
+    ok(git(&root, &["merge", "--abort"]), "abort");
+    branch(&root, "other", "master");
+    let hfoo = proj.join("map/objects/units/original/hfoo.json");
+    edit(&hfoo, "ground,enemies", "air");
+    commit(&root, "other");
+    ok(git(&root, &["checkout", "-q", "ours"]), "checkout");
+    edit(&hfoo, "ground,enemies", "ground");
+    commit(&root, "ours too");
+    assert!(!git(&root, &["merge", "other"]).status.success());
+    let listed = open(&root);
+    assert!(listed.contains("hfoo.json#") && !listed.contains("w3i.json"), "{listed}");
+}
+
+/// What isn't abandoned stays listed: a squash (git records no merge in progress) and a merge committed as it was left.
+#[test]
+fn a_squash_and_a_merge_committed_unsettled_keep_their_conflicts() {
+    if !have_git() {
+        return;
+    }
+    let (_dir, root, proj) = repo("keep", true);
+    let info = two_names(&root, &proj);
+    assert!(!git(&root, &["merge", "--squash", "theirs"]).status.success());
+    assert!(open(&root).contains("w3i.json#name"), "a squash");
+    ok(git(&root, &["reset", "-q", "--hard"]), "reset");
+    assert!(!git(&root, &["merge", "theirs"]).status.success());
+    ok(git(&root, &["add", "-A"]), "add");
+    ok(git(&root, &["commit", "-q", "--no-edit"]), "commit the merge unsettled");
+    assert!(open(&root).contains("w3i.json#name"), "a committed merge");
+    w3proj(&["merge-conflicts", "proj", "--settle", "map/war3map.w3i.json#name", "--theirs"], &root);
+    assert_eq!(json(&info)["name"], "theirs", "still settled as theirs");
+}
+
+/// Branches that merged each other before have two merge bases, which git merges first: that merge isn't the user's.
+#[test]
+fn merging_the_merge_bases_leaves_no_conflict_behind() {
+    if !have_git() {
+        return;
+    }
+    let (_dir, root, proj) = repo("criss-cross", true);
+    let info = two_names(&root, &proj);
+    ok(git(&root, &["tag", "ours-1", "ours"]), "tag");
+    for (on, with) in [("ours", "theirs"), ("theirs", "ours-1")] {
+        ok(git(&root, &["checkout", "-q", on]), "checkout");
+        assert!(!git(&root, &["merge", with]).status.success());
+        rename_map(&info, "both");
+        let _ = fs::remove_file(proj.join("build/merge-conflicts.json"));
+        ok(git(&root, &["add", "-A"]), "add");
+        ok(git(&root, &["commit", "-q", "--no-edit"]), "commit");
+    }
+    let bases = git(&root, &["merge-base", "--all", "ours", "theirs"]);
+    assert_eq!(String::from_utf8_lossy(&bases.stdout).lines().count(), 2, "two merge bases");
+    ok(git(&root, &["merge", "--no-edit", "ours"]), "the merge has no conflict");
+    assert!(open(&root).contains("no merge conflicts are open"), "{}", open(&root));
+}
+
+/// A merge committed with conflicts open is another branch's business while that one is checked out, and there again
+/// afterwards; also when the other branch is at the very commit the merge began on.
+#[test]
+fn switching_branches_keeps_the_other_branchs_conflicts() {
+    if !have_git() {
+        return;
+    }
+    let (_dir, root, proj) = repo("switch", true);
+    let info = two_names(&root, &proj);
+    ok(git(&root, &["branch", "before", "ours"]), "branch");
+    let settle = || w3proj(&["merge-conflicts", "proj", "--settle", "map/war3map.w3i.json#name", "--theirs"], &root);
+    assert!(!git(&root, &["merge", "theirs"]).status.success());
+    ok(git(&root, &["add", "-A"]), "add");
+    ok(git(&root, &["commit", "-q", "--no-edit"]), "commit the merge unsettled");
+    for other in ["master", "before"] {
+        ok(git(&root, &["checkout", "-q", other]), "checkout");
+        assert!(open(&root).contains("no merge conflicts are open"), "{other}: {}", open(&root));
+        let before = fs::read(&info).unwrap();
+        assert!(!settle().status.success(), "{other}: not to settle here");
+        assert_eq!(fs::read(&info).unwrap(), before, "{other}: the file stays");
+        ok(git(&root, &["checkout", "-q", "ours"]), "checkout");
+        assert!(open(&root).contains("w3i.json#name"), "back from {other}");
+    }
+    settle();
+    assert_eq!(json(&info)["name"], "theirs", "settled on its own branch");
+}
