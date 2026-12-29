@@ -2,8 +2,8 @@
 // app-smoke.mjs runs them: its runner, shared helpers, --only map and CHECKS table are there.
 
 import { cli, closeTerrainSettings, cpSync, dirname, existsSync, FIXTURE, fixtureTriggerData, game, gameName,
-  gamePath, Hands, hash, heightKit, join, lit, mainCheckout, mapHash, mcpTool, mkdirSync, openTerrainSettings, part,
-  readdirSync, readDiskFile, readFileSync, readMapFile, repo, restoreWindow, retype, rmSync, run, settled, sleep,
+  gamePath, Hands, hash, heightKit, heightRowsOf, join, lit, mainCheckout, mapHash, mcpTool, mkdirSync, openTerrainSettings,
+  part, readdirSync, readDiskFile, readFileSync, readMapFile, repo, restoreWindow, retype, rmSync, run, settled, sleep,
   snapshot, soon, spawnSync, statSync, unfold, until, walk, work, writeFileSync, writeMapFile } from "../app-smoke.mjs";
 
 /** Lets a project file's writes be held by the test: `hold` stops them where they begin, `release` lets them
@@ -1516,7 +1516,7 @@ async function mcpDescribeStyle(page, found) {
     const corners = async () => {
       const h = json(await k.tool("terrain_info", { left: area.left, bottom: area.bottom, right: area.right, top: area.top, heights: true })).heights;
       const out = new Map();
-      h.rows.forEach((row, r) => row.forEach((v, c) => out.set(`${Math.round(h.left + c * h.cellSize)},${Math.round(h.top - r * h.cellSize)}`, v)));
+      heightRowsOf(h).forEach((row, r) => row.forEach((v, c) => out.set(`${Math.round(h.left + c * h.cellSize)},${Math.round(h.top - r * h.cellSize)}`, v)));
       return out;
     };
     const before = await corners();
@@ -1550,9 +1550,10 @@ async function mcpDescribeStyle(page, found) {
     const centred = json(await k.tool("new_map", { name: "DescribeCentred", folder: join(dirname(k.root), "centred"), width: 64, height: 64, centred: true, dryRun: true }));
     if (centred.centred !== true || centred.playableWidth !== 52 || centred.playableHeight !== 52) fail(`new_map centred: ${lit(centred)}`);
 
-    // list_objects, compact: a creep keeps its level.
+    // list_objects, compact: a creep keeps its level, before the note on its model when it has one ("L3 [model only in DE, HD]").
     const creeps = json(await k.tool("list_objects", { kind: "units", scope: "game", creeps: true, tileset: "map", compact: true, limit: 20 })).items ?? [];
-    if (creeps.length < 5 || creeps.some((l) => !/ L\d+$/.test(l))) fail(`compact creeps: ${lit(creeps.slice(0, 4))}`);
+    const noLevel = creeps.filter((l) => !/ L\d+(?: \[[^\]]+\])?$/.test(l));
+    if (creeps.length < 5 || noLevel.length) fail(`compact creeps: ${creeps.length} listed, without a level: ${lit(noLevel.slice(0, 4))}`);
 
     // find_pockets: the filter is stated, and what it leaves out is counted.
     const all = json(await k.tool("find_pockets", { minWidth: 0 }));

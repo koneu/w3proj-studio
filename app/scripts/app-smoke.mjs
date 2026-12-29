@@ -429,6 +429,9 @@ async function closeTerrainSettings(page) {
   await until("the terrain editor in front", () => page.evaluate(`w3.editors.activePath() === "map/war3map.w3e.txt"`), 10000);
 }
 
+/** terrain_info's heights grid as numbers: the tool gives each row as one line of text, the heights apart by a space. */
+const heightRowsOf = (heights) => heights.rows.map((row) => row.split(" ").map(Number));
+
 /** What the checks of the terrain viewer's height tools share: a new map opened in the editor, and the ways a person
  *  works on it (commands, keys and mouse sent into the hidden window) with the saved files to judge by. */
 async function heightKit(page, name) {
@@ -1706,8 +1709,8 @@ try {
 // The checks' modules (smoke/) use the helpers above and below: these are the ones they import.
 export { app, basename, bridgeDir, build, chmodSync, cli, CLIENT_HOME, closeTerrainSettings, colorButtonStaysOpen,
   contextMenuItem, copyFileSync, countFrames, cpSync, dirname, editTriggerTree, exe, exeName, existsSync, FIXTURE,
-  fixtureTriggerData, framesDrawn, game, gameName, gamePath, Hands, hash, heightKit, inflateSync, installArgs,
-  isAbsolute, join, limits, LINUX, lit, mainCheckout, mapFileExists, mapFileThere, mapHash, mapPicture, mcpTool,
+  fixtureTriggerData, framesDrawn, game, gameName, gamePath, Hands, hash, heightKit, heightRowsOf, inflateSync,
+  installArgs, isAbsolute, join, limits, LINUX, lit, mainCheckout, mapFileExists, mapFileThere, mapHash, mapPicture, mcpTool,
   meanColour, mkdirSync, networkInterfaces, NEW_MAP_DERIVED, NEW_MAP_FILES, NEW_MAP_FLAT, NEW_MAPS,
   openTerrainSettings, part, pixelsApart, plainGridView, problems, readdirSync, readDiskFile, readFileSync,
   readMapFile, readMapJson, readTriggerTree, REAL_WE, relative, renameSync, repo, resetViewSettings, resolve,
