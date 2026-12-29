@@ -278,12 +278,16 @@ pub fn no_window(cmd: &mut Command) -> &mut Command {
 }
 
 /// The repository's config is checked first ([`check_repo_config`]): one that names a program is refused. No editor
-/// and no pager are started (":" and "cat" are git's own words for none), whatever the configs say.
+/// and no pager are started (":" and "cat" are git's own words for none), whatever the configs say. A command that
+/// only reads takes no lock (`GIT_OPTIONAL_LOCKS=0`, git's setting for programs that ask in the background): a
+/// `git status` otherwise writes the index it refreshed and holds `.git/index.lock` meanwhile, and a `git add` or
+/// commit started beside it (Stage Files after a merge, while the Source Control view reads again) fails on that lock.
 fn git_command_with(cwd: &Path, hooks_off: bool) -> CmdResult<Command> {
     check_repo_config(cwd)?;
     let mut cmd = Command::new(git_exe()?);
     cmd.args(git_safety(hooks_off))
         .current_dir(cwd)
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_EDITOR", ":")
         .env("GIT_SEQUENCE_EDITOR", ":")
@@ -1035,6 +1039,34 @@ mod git_run_tests {
         assert!(dir.join("PWNED").exists(), "the control didn't run the submodule's filter: the test proves nothing");
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&sub);
+    }
+
+    /// Studio's `git status` leaves the index as it is: it takes no lock a `git add` beside it would fail on. git's own
+    /// status writes the index it refreshed (the control).
+    #[test]
+    fn a_status_takes_no_index_lock() {
+        let dir = folder("optional-locks");
+        git(&dir, &["init", "-q"]);
+        std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        git(&dir, &["add", "a.txt"]);
+        git(&dir, &["commit", "-q", "-m", "a"]);
+        let index = || std::fs::read(dir.join(".git/index")).unwrap();
+        // The same text at a later time: the index's note of the file is out of date, which a status puts right.
+        let touch = || {
+            std::thread::sleep(std::time::Duration::from_millis(1100));
+            std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        };
+        touch();
+        let before = index();
+        let mut cmd = git_command(&dir).unwrap();
+        let o = cmd.args(["status", "--porcelain"]).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        assert!(o.stdout.is_empty(), "{}", String::from_utf8_lossy(&o.stdout));
+        assert!(index() == before, "Studio's status wrote the index");
+        touch();
+        Command::new("git").arg("status").current_dir(&dir).output().unwrap();
+        assert!(index() != before, "the control didn't write the index: the test proves nothing");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// What a normal repository's config has is taken, and so is Git LFS's own filter (`git lfs install --local`).

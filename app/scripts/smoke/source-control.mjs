@@ -214,6 +214,9 @@ async function mergeConflictList(page, found) {
     w3.window.confirm = async () => true;
     window.__mdInfos = [];
     w3.window.showInfo = async (m, ...actions) => { window.__mdInfos.push(String(m)); return actions.includes("Stage Files") ? "Stage Files" : undefined; };
+    // What went wrong is part of what a failed check says ("Stage Files: …" when git add failed).
+    const showError = w3.window.showError.bind(w3.window);
+    w3.window.showError = (m, ...actions) => { window.__mdInfos.push("error: " + String(m)); return showError(m, ...actions); };
   })()`);
   const tool = mcpTool(page);
   await tool("new_map", { name: "ScmMergeDriver", width: 64, height: 64, folder });
@@ -319,7 +322,7 @@ async function mergeConflictList(page, found) {
   if (!clicked2) return fail("the trigger conflict's row has no Take Incoming button");
   await until("the incoming deletion written", () => { try { return !actions().some((a) => a.startsWith("MeleeStartingAI")); } catch { return false; } }, 20000)
     .catch(() => fail(`Take Incoming left the actions ${lit(actions())}`));
-  await until("both files staged", () => unmerged() === "" && !existsSync(sideFile), 15000).catch(() => fail(`after the unit and the trigger were settled (Stage Files adds both): unmerged ${lit(unmerged())}, side file ${existsSync(sideFile)}`));
+  await until("both files staged", () => unmerged() === "" && !existsSync(sideFile), 15000).catch(async () => fail(`after the unit and the trigger were settled (Stage Files adds both): unmerged ${lit(unmerged())}, side file ${existsSync(sideFile)} (asked: ${lit(await page.evaluate("window.__mdInfos"))})`));
   if (git("commit", "-q", "--no-edit").status !== 0) fail("the trigger merge doesn't commit after its conflict was settled");
   if (!actions().includes("MeleeClearExcessUnits off")) fail(`the merged trigger lost the incoming change: ${lit(actions())}`);
   await page.evaluate(`w3.editors.saveAll()`);
