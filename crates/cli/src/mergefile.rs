@@ -15,7 +15,7 @@ pub fn run(base: &Path, ours: &Path, theirs: &Path, path: &str) -> Result<ExitCo
     let b = if base.exists() { read(base)? } else { Vec::new() };
     let (o, t) = (read(ours)?, read(theirs)?);
     let top = std::env::current_dir().context("finding the folder git runs the driver in")?;
-    let driven = match side::drive(&top, path, &b, &o, &t) {
+    let driven = match side::drive(&top, path, &b, &o, &t, &backend::mergedriver::origin(&top)) {
         Ok(d) => d,
         Err(e) => {
             eprintln!("w3proj merge-file: {path}: {e}; git's text merge does it instead");

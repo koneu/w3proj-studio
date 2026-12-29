@@ -50,6 +50,25 @@ pub fn write_lazily(path: &Path, bytes: &[u8]) -> io::Result<()> {
     replace(path, |f| f.write_all(bytes), Flush::Replacing)
 }
 
+/// Copies the file `from` to `to` in one step (see the module), flushed as [`write_lazily`] does. A new file gets the
+/// permissions of `from` (Unix), one replaced keeps its own. Refused when both are the same file.
+pub fn copy(from: &Path, to: &Path) -> io::Result<()> {
+    let mut source = fs::File::open(from)?;
+    if fs::canonicalize(to).is_ok_and(|to| fs::canonicalize(from).is_ok_and(|from| from == to)) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "both are the same file"));
+    }
+    replace(
+        to,
+        |f| {
+            io::copy(&mut source, f)?;
+            #[cfg(unix)]
+            f.set_permissions(source.metadata()?.permissions())?;
+            Ok(())
+        },
+        Flush::Replacing,
+    )
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Flush {
     Always,
@@ -281,6 +300,36 @@ mod tests {
         let mut v: Vec<String> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
         v.sort();
         v
+    }
+
+    #[test]
+    fn a_copy_replaces_in_one_step_and_a_failed_one_leaves_the_old_file() {
+        let dir = scratch("copy");
+        let (from, to) = (dir.join("a.wav"), dir.join("sub/b.wav"));
+        fs::write(&from, b"sound").unwrap();
+        copy(&from, &to).unwrap();
+        assert_eq!(fs::read(&to).unwrap(), b"sound", "into a new folder");
+        fs::write(&from, b"louder sound").unwrap();
+        copy(&from, &to).unwrap();
+        assert_eq!(fs::read(&to).unwrap(), b"louder sound");
+        assert_eq!(names(&dir.join("sub")), ["b.wav"], "no temporary file is left");
+        assert!(copy(&dir.join("missing.wav"), &to).is_err());
+        assert!(copy(&dir, &to).is_err(), "a folder");
+        assert_eq!(fs::read(&to).unwrap(), b"louder sound", "kept when the source can't be read");
+        // Onto itself, in another spelling too.
+        for same in [from.clone(), dir.join("sub/../a.wav")] {
+            assert!(copy(&from, &same).unwrap_err().to_string().contains("same file"));
+        }
+        assert_eq!(fs::read(&from).unwrap(), b"louder sound");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            fs::set_permissions(&from, fs::Permissions::from_mode(0o600)).unwrap();
+            copy(&from, &dir.join("new.wav")).unwrap();
+            assert_eq!(mode(&dir.join("new.wav")), 0o600, "a private file's copy stays private");
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

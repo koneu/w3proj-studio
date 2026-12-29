@@ -21,7 +21,7 @@ import { startsWanted, addStartLocations, startsNotOpenText, startsAddedText } f
 import { startSurroundings, meleeFiles, savedMelee, readMeleeFacts, meleeAfterSave } from "../../lib/terrain/meleesave";
 import { type MeleeInfo, placedText, MELEE_MAP } from "../../lib/terrain/owner";
 import { savedUnitsLayout } from "../../lib/terrain/tftflag";
-import { saveSnapshot, type Stale, type SaveMark } from "./savemark";
+import { saveGroups, saveSnapshot, type Stale, type SaveMark } from "./savemark";
 import { deriveAfterSave } from "./savederived";
 import { SETTLE_LIMIT } from "./resizeflow";
 import { type OpenedEditor, type RebuildFrom } from "./editorshare";
@@ -372,10 +372,13 @@ export function createSaveFlow(sess: TerrainSession, d: SaveFlowHost) {
     // Each group's pathing filter is taken as its save takes its files (pathingFilterNow): an override painted
     // while this save waits behind a rebuild is the next save's, as in its files.
     const savedFilters: PathingFilter[] = [];
-    for (const g of groupInsts.values()) {
-      savedFilters.push(...groupFilter(g));
-      await g.save?.().catch((e) => w3.window.showError(`Saving failed: ${(e as Error).message ?? e}`));
-    }
+    const failed = await saveGroups(mark, groupInsts.values(), (g) => savedFilters.push(...groupFilter(g)));
+    if (failed.length) doc.setDirty(true);
+    /** The save fails when a tool's file wasn't written: closing the tab after it would lose those edits. The rest is
+     *  saved, and what is derived from it is made first. */
+    const allSaved = () => {
+      if (failed.length) throw new Error(`Not everything was saved: ${failed.map(errorText).join("; ")}. The tab stays unsaved; save again to retry.`);
+    };
     // The derived files follow what was written, not what an edit made meanwhile changed.
     // An editor that holds none takes the file's, if there is one (it couldn't be read when the editor opened). Still
     // unreadable: the derived files stay as they are, or they'd be made without its doodads.
@@ -387,6 +390,7 @@ export function createSaveFlow(sess: TerrainSession, d: SaveFlowHost) {
         specials = specialsOf(f?.doc);
       } catch (e) {
         void w3.window.showError(`Saved, but pathing, shadows and the minimap weren't updated: ${errorText(e)}`);
+        allSaved();
         return;
       }
     }
@@ -414,6 +418,7 @@ export function createSaveFlow(sess: TerrainSession, d: SaveFlowHost) {
       void w3.window.showWarning(`Saved. Pathing, shadows and the minimap are updated once the rebuild of them still running after ${Math.round(SETTLE_LIMIT / 1000)} s ends.`);
       derived.done.catch((e) => w3.window.showError(`Saved, but pathing, shadows and the minimap weren't updated: ${errorText(e)}`));
     }
+    allSaved();
   };
   return { updateDerived, reloadFile, saveNow };
 }

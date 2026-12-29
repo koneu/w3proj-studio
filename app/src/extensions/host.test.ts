@@ -47,7 +47,7 @@ test("an extension dependency loop behind an async dependency ends with an error
     [{ id: "a", extensionDependencies: ["ok", "b"] }, { id: "ok" }, { id: "b", extensionDependencies: ["a"] }],
     { ok: { async activate() { await new Promise((r) => setTimeout(r, 10)); } } },
   );
-  const done = host.activate(ext("a")).then(() => "ended");
+  const done = host.activate(ext("a")).then(() => host.activate(ext("b"))).then(() => "ended");
   const hung = new Promise((r) => setTimeout(() => r("hung"), 2000).unref());
   assert.equal(await Promise.race([done, hung]), "ended");
   assert.equal(ext("a").active, false);
@@ -61,4 +61,34 @@ test("control: an extension that activates keeps what it registered", async () =
   await host.activate(ext("fine"));
   assert.equal(ext("fine").active, true);
   assert.deepEqual([...registered], ["fine.cmd"]);
+});
+
+test("extensions that depend on each other, both started by one event, end with an error, not a hang", async () => {
+  // b waits for a while a still waits for slow; a then comes to b.
+  const { host, ext } = hostWith(
+    [{ id: "a", extensionDependencies: ["slow", "b"], activationEvents: ["go"] }, { id: "slow" }, { id: "b", extensionDependencies: ["a"], activationEvents: ["go"] }, { id: "user", extensionDependencies: ["a"], activationEvents: ["go"] }],
+    { slow: { async activate() { await new Promise((r) => setTimeout(r, 10)); } } },
+  );
+  const hung = new Promise((r) => setTimeout(() => r("hung"), 2000).unref());
+  assert.equal(await Promise.race([host.fire("go").then(() => "ended"), hung]), "ended");
+  assert.match(ext("a").error ?? "", /requires b.*dependency cycle/);
+  assert.match(ext("b").error ?? "", /requires a/);
+  assert.match(ext("user").error ?? "", /requires a, which failed/);
+  assert.equal(ext("slow").active, true);
+});
+
+test("an extension whose extension.json can't be used is listed as failed, with why, and never starts", async () => {
+  const lines: string[] = [];
+  let contributed = 0;
+  const host = new ExtensionHost({} as W3Api, () => { contributed++; return []; }, (l) => lines.push(l));
+  host.addExternal([{ dir: "/ext/bad", source: "user", manifest: { id: "bad", name: "bad", version: "" }, main_source: null, error: "extension.json isn't valid JSON: line 3" }]);
+  const [e] = host.extensions;
+  assert.match(e.error ?? "", /line 3/);
+  assert.ok(lines.some((l) => l.includes("/ext/bad") && l.includes("line 3")), lines.join("\n"));
+  assert.equal(contributed, 0);
+  await host.activate(e);
+  assert.equal(e.active, false);
+  await host.disable(e);
+  await host.enable(e);
+  assert.match(e.error ?? "", /line 3/, "still broken after disabling and enabling");
 });
