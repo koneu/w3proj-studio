@@ -52,8 +52,9 @@ const project = (root: string) => ({ root, default_output: `${root}\\build\\Map.
 
 /** `existing`: checkpoint files already in C:\one\build\checkpoints. `keep`: the setting. */
 /** `busy`: the map keeps changing and a checkpoint is due at every look (interval 0). */
+/** `minutes`: the interval setting (with `busy`). `ignore`: a warning stays on the screen, unanswered. */
 /** `modified`: last writes fs_stat gives, by name below build/checkpoints (others: no such file). */
-function fakeApp(opts: { existing?: string[]; keep?: number; failDelete?: boolean; failCopy?: boolean; busy?: boolean; answer?: string; modified?: Record<string, number> } = {}) {
+function fakeApp(opts: { existing?: string[]; keep?: number; failDelete?: boolean; failCopy?: boolean; busy?: boolean; answer?: string; minutes?: number; ignore?: boolean; modified?: Record<string, number> } = {}) {
   let current: ProjectInfo | null = project("C:\\one");
   const files: FileInfo[] = [{ path: "map/war3map.w3e", size: 10, modified: Date.now() + (opts.busy ? 3_600_000 : 0) }];
   const log: string[] = [];
@@ -99,7 +100,7 @@ function fakeApp(opts: { existing?: string[]; keep?: number; failDelete?: boolea
         return [...disk, ...files2.keys()].filter((p) => p.startsWith(`${folder}\\`)).map((p) => p.slice(folder.length + 1).replace(/\\/g, "/"));
       },
     },
-    settings: { get: (key: string) => (key === "checkpoints.keep" ? opts.keep : key === "checkpoints.intervalMinutes" && opts.busy ? 0 : undefined) },
+    settings: { get: (key: string) => (key === "checkpoints.keep" ? opts.keep : key === "checkpoints.intervalMinutes" && opts.busy ? opts.minutes ?? 0 : undefined) },
     backend: {
       invoke: async (cmd: string, a: { root: string; output?: string; path?: string }) => {
         if (cmd === "project_pack") {
@@ -145,7 +146,7 @@ function fakeApp(opts: { existing?: string[]; keep?: number; failDelete?: boolea
       closeAll: async () => { log.push("closed all"); duringClose(); }, closeAllAsking: async () => { duringClose(); return true; },
     },
     window: {
-      showInfo: async () => undefined, showError: async () => undefined, showWarning: async (m: string, ...b: string[]) => { if (b.includes("Restore")) return "Restore"; warnings.push({ m, b }); return opts.answer; }, confirm: async () => { duringQuestion(); return true; },
+      showInfo: async () => undefined, showError: async () => undefined, showWarning: async (m: string, ...b: string[]) => { if (b.includes("Restore")) return "Restore"; warnings.push({ m, b }); if (opts.ignore) await new Promise(() => {}); return opts.answer; }, confirm: async () => { duringQuestion(); return true; },
       quickPick: async (items: typeof offered) => { offered = items; return items.find((i) => i.value === pick); },
     },
   } as unknown as W3Api;
@@ -223,7 +224,7 @@ test("control: with nothing in the way, the automatic checkpoint packs its proje
   app.tick();
   for (let i = 0; i < 10 && !packs(app.log, "done").length; i++) await turn();
   assert.equal(packs(app.log, "done").length, 1);
-  assert.match(packs(app.log, "done")[0], /^pack done C:\\one\\build\\checkpoints\\Map \d{4}-\d\d-\d\d \d\d-\d\d-\d\d\.w3x$/);
+  assert.match(packs(app.log, "done")[0], /^pack done C:\\one\\build\\checkpoints\\Map \d{4}-\d\d-\d\d \d\d-\d\d-\d\d[+-]\d{4}\.w3x$/);
   app.dispose();
 });
 
@@ -516,4 +517,17 @@ test("an automatic checkpoint that fails warns every time, until 'Don't show aga
     assert.ok(app.warnings[0].b.includes("Don't show again this session"));
     app.dispose();
   }
+});
+
+test("an automatic checkpoint that fails is tried again after the interval, not at every look; its warning is there once", async () => {
+  const app = fakeApp({ busy: true, minutes: 5, failCopy: true, ignore: true });
+  app.files2.set(PATHING, "x");
+  const look = async () => { await app.tick(); await turn(); await turn(); };
+  for (let i = 0; i < 3; i++) { await look(); virtualNow += 20_000; }
+  assert.equal(packs(app.log, "start").length, 1, "one try in a minute");
+  virtualNow += 5 * 60_000;
+  await look();
+  assert.equal(packs(app.log, "start").length, 2, "another after the interval");
+  assert.equal(app.warnings.length, 1, "the first warning is still open");
+  app.dispose();
 });

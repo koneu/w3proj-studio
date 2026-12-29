@@ -46,6 +46,27 @@ pub struct FileRecord {
     /// The renumbered entries whose references are still to follow.
     #[serde(default)]
     pub renumbered: Vec<Renumbered>,
+    /// The merge it comes from (a record of an earlier version: not known).
+    #[serde(flatten)]
+    pub origin: Origin,
+}
+
+/// The merge a record comes from, as far as the driver can tell while git runs it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Origin {
+    /// The commit HEAD was at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
+    /// The commit `git merge` (or pull) merges in; not known for a cherry-pick, a rebase or a stash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incoming: Option<String>,
+}
+
+impl Origin {
+    /// Whether `other` is surely another merge begun on the same commit (this one was given up then).
+    fn replaced_by(&self, other: &Origin) -> bool {
+        self.head.is_some() && self.head == other.head && self.incoming.is_some() && other.incoming.is_some() && self.incoming != other.incoming
+    }
 }
 
 impl FileRecord {
@@ -133,8 +154,9 @@ pub struct Driven {
 /// The merge driver on one file: `top` the folder git runs it in (the repository's top), `path` git's `%P` (from
 /// there), and the three versions. Records what is left open in the project's side file (or takes a former record of
 /// the file out of it). None when the file is git's text merge's: a file the driver doesn't merge, a side it can't
-/// read, a side file it can't read.
-pub fn drive(top: &Path, path: &str, base: &[u8], ours: &[u8], theirs: &[u8]) -> Result<Option<Driven>> {
+/// read, a side file it can't read. `origin`: the merge git runs it for; records of another merge begun on the same
+/// commit go.
+pub fn drive(top: &Path, path: &str, base: &[u8], ours: &[u8], theirs: &[u8], origin: &Origin) -> Result<Option<Driven>> {
     let Some((head, rel, kind)) = split_map_path(path) else { return Ok(None) };
     let folder = crate::paths::join_rel(top, &head);
     let project = project_root(&folder);
@@ -149,6 +171,9 @@ pub fn drive(top: &Path, path: &str, base: &[u8], ours: &[u8], theirs: &[u8]) ->
     let Some(merged) = merge(&rel, base, ours, theirs, &BTreeMap::new(), &mut numbers) else { return Ok(None) };
     let text = |b: &[u8]| String::from_utf8(b.to_vec()).ok();
     let open = !merged.conflicts.is_empty() || !merged.renumbered.is_empty();
+    let before = side.files.len();
+    side.files.retain(|_, r| !r.origin.replaced_by(origin));
+    let dropped = side.files.len() != before;
     if open {
         let (Some(b), Some(o), Some(t)) = (text(base), text(ours), text(theirs)) else { return Ok(None) };
         let rec = FileRecord {
@@ -159,10 +184,11 @@ pub fn drive(top: &Path, path: &str, base: &[u8], ours: &[u8], theirs: &[u8]) ->
             assigned: merged.renumbered.iter().map(|r| (r.id.clone(), r.to)).collect(),
             conflicts: merged.conflicts.clone(),
             renumbered: merged.renumbered.clone(),
+            origin: origin.clone(),
         };
         side.files.insert(file.clone(), rec);
         write(&project, &side)?;
-    } else if side.files.remove(&file).is_some() {
+    } else if side.files.remove(&file).is_some() || dropped {
         write(&project, &side)?;
     }
     Ok(Some(Driven { bytes: merged.bytes, project, file, conflicts: merged.conflicts.len(), renumbered: merged.renumbered }))

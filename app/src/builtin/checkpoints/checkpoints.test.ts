@@ -5,8 +5,8 @@ import { changesBetween, changeSummary, checkpointName, checkpointState, checkpo
 
 test("a checkpoint's name carries its time, for maps and campaigns", () => {
   const at = new Date(2026, 10, 5, 9, 7, 3);
-  assert.equal(checkpointName("C:\\p\\build\\My Map.w3x", at), "My Map 2026-11-05 09-07-03.w3x");
-  assert.equal(checkpointName("C:/p/build/Saga.w3n", at), "Saga 2026-11-05 09-07-03.w3n");
+  assert.match(checkpointName("C:\\p\\build\\My Map.w3x", at), /^My Map 2026-11-05 09-07-03[+-]\d{4}\.w3x$/);
+  assert.match(checkpointName("C:/p/build/Saga.w3n", at), /^Saga 2026-11-05 09-07-03[+-]\d{4}\.w3n$/);
   assert.equal(checkpointTime("My Map 2026-11-05 09-07-03.w3x"), at.getTime());
   assert.equal(checkpointTime("My Map.w3x"), null);
   for (const bad of ["2026-13-45 99-99-99", "2026-02-30 10-00-00", "2026-11-05 24-00-00"]) assert.equal(checkpointTime(`M ${bad}.w3x`), null, bad);
@@ -95,4 +95,18 @@ test("a checkpoint's kept files are found by its name; without the complete mark
   assert.equal(extrasOf(names, "B 2026-11-05 10-00-00.w3x").complete, false, "half written: not trusted");
   assert.deepEqual(extrasOf(names, "C.w3x"), { files: [], complete: false });
   assert.deepEqual(newestFirst(names).map((c) => c.name), ["B 2026-11-05 10-00-00.w3x", "A 2026-11-05 09-07-03.w3x"], "the kept files are no checkpoints");
+});
+
+test("a name tells its offset from UTC: in the hour the clocks go back, the later checkpoint is the newer one", () => {
+  // Germany, 2026-10-25: 02:50 summer time, then 02:10 winter time 20 minutes later.
+  const before = "a 2026-10-25 02-50-00+0200.w3x", after = "a 2026-10-25 02-10-00+0100.w3x";
+  assert.equal(checkpointTime(before), Date.UTC(2026, 9, 25, 0, 50));
+  assert.equal(checkpointTime(after), Date.UTC(2026, 9, 25, 1, 10));
+  assert.deepEqual(newestFirst([before, after]).map((c) => c.name), [after, before]);
+  assert.deepEqual(toPrune([after, before], 1), [before]);
+  assert.equal(checkpointTime("a 2026-01-01 00-00-00-0330.w3x"), Date.UTC(2026, 0, 1, 3, 30));
+  for (const bad of ["2026-02-30 10-00-00+0100", "2026-01-01 10-00-00+9900", "2026-01-01 10-00-00+01"]) assert.equal(checkpointTime(`a ${bad}.w3x`), null, bad);
+  const at = new Date(2026, 6, 5, 9, 7, 3);
+  assert.match(checkpointName("a.w3x", at), /^a 2026-07-05 09-07-03[+-]\d{4}\.w3x$/);
+  assert.equal(checkpointTime(checkpointName("a.w3x", at)), at.getTime());
 });

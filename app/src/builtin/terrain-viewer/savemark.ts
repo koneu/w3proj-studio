@@ -21,6 +21,11 @@ export class SaveMark {
     this.flight = null;
   }
 
+  /** Something of the last save wasn't written after all: no position is the saved one until the next save ends. */
+  forget(): void {
+    this.saved = -1;
+  }
+
   /** A running save took the files at this position: that step must not change any more. */
   pending(at: number): boolean {
     return this.flight === at;
@@ -67,6 +72,19 @@ export async function saveSnapshot<S>(mark: SaveMark, io: {
   mark.finish();
   io.saved();
   return taken;
+}
+
+/** Saves the tool groups' own files (regions, cameras, pathing) after the map's. Every group is tried; when one fails
+ *  the mark forgets the save, so the tab stays unsaved whatever is undone or redone. Returns the errors. `before`:
+ *  called for each group right before its save. */
+export async function saveGroups<G extends { save?(): Promise<void> }>(mark: SaveMark, groups: Iterable<G>, before: (g: G) => void): Promise<unknown[]> {
+  const failed: unknown[] = [];
+  for (const g of groups) {
+    before(g);
+    try { await g.save?.(); } catch (e) { failed.push(e); }
+  }
+  if (failed.length) mark.forget();
+  return failed;
 }
 
 /** Makes calls run one after the other, each starting only when the one before has ended, so each

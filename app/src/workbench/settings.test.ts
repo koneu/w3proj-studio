@@ -11,6 +11,8 @@ const locked = new Set<string>();
 const unknown = new Set<string>();
 const writes: string[] = [];
 const commands: string[] = [];
+/** Which texts the backend refuses to write into the user's settings (a program the user didn't allow). */
+let refuse: (text: string) => boolean = () => false;
 const g = globalThis as unknown as Record<string, unknown>;
 g.window = globalThis;
 g.__TAURI_INTERNALS__ = {
@@ -36,6 +38,7 @@ g.__TAURI_INTERNALS__ = {
         disk.set(path, text);
         return { size: text.length, modified: 1 };
       case "settings_write":
+        if (refuse(String(args.text))) throw "the program wasn't allowed";
         commands.push(command);
         writes.push(USER);
         disk.set(USER, String(args.text));
@@ -214,4 +217,31 @@ test("names every object has are no settings, and __proto__ is no key: neither r
   await s.load(USER);
   assert.equal(s.get("terrain.fog", "unset"), "unset");
   assert.equal(s.get("a.b"), 1);
+});
+
+test("a refused change isn't kept in memory, and later changes don't bring it again", async () => {
+  const { s } = fresh();
+  refuse = (text) => text.includes("evil");
+  try {
+    disk.set(USER, `{ "game.path": "good.exe" }`);
+    await s.load(USER);
+    const told: string[] = [];
+    s.onDidChange((k) => told.push(k));
+    await assert.rejects(s.set("game.path", "evil.exe"), /allowed/);
+    assert.equal(s.get("game.path"), "good.exe");
+    assert.deepEqual(told, ["game.path", "game.path"], "told of the change and of its end");
+    await assert.rejects(s.set("worldEditor.path", "evil.exe"));
+    assert.equal(s.inspect("worldEditor.path").user, undefined, "a setting that wasn't there is gone again");
+    await s.set("terrain.fog", false);
+    assert.deepEqual(JSON.parse(disk.get(USER)!), { "game.path": "good.exe", "terrain.fog": false });
+    // Two at once: the refused one never undoes the later one, and two refused ones end at the file's value.
+    await Promise.allSettled([s.set("game.path", "evil1.exe"), s.set("game.path", "fine.exe")]);
+    assert.equal(s.get("game.path"), "fine.exe");
+    assert.equal(JSON.parse(disk.get(USER)!)["game.path"], "fine.exe");
+    const both = await Promise.allSettled([s.set("game.path", "evil1.exe"), s.set("game.path", "evil2.exe")]);
+    assert.deepEqual(both.map((r) => r.status), ["rejected", "rejected"]);
+    assert.equal(s.get("game.path"), "fine.exe");
+  } finally {
+    refuse = () => false;
+  }
 });

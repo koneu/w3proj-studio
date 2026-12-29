@@ -6,6 +6,9 @@ type F = { path: string; size: number; modified: number; virtual?: boolean };
 const A = "C:\\Users\\Tester\\a", B = "C:\\Users\\Tester\\b";
 const backend = new Map<string, F[]>();
 const calls = { projectFiles: 0 };
+/** The copies and deletes asked for, and what happens during each. */
+const batch: string[] = [];
+let batchStep: () => Promise<unknown> = async () => {};
 let gate: Promise<void> | null = null;
 let filesGate: Promise<void> | null = null;
 /** While set, a stat waits for it, and answers with what the disk holds then. */
@@ -72,6 +75,8 @@ g.__TAURI_INTERNALS__ = {
         return { files: seen.filter((f) => !hidden(f.path)), unreadable: [...locked].map(([path, error]) => ({ path, error })) };
       }
       case "project_folders": return [];
+      case "fs_copy": batch.push(`${args.from} > ${args.to}`); await batchStep(); return null;
+      case "fs_delete": batch.push(`${args.root} : ${args.path}`); await batchStep(); return null;
       case "fs_stat": {
         if (statGate) await statGate;
         const path = String(args.path);
@@ -854,4 +859,24 @@ test("a trigger save lists its new files at once, sorted, with one change event"
   assert.equal(fired, 1);
   assert.equal(calls.projectFiles, reads);
   assert.equal((await ws.externalChanges()).size, 0, "all of them ours");
+});
+
+test("a batch copy or delete stops when another project opens, and never touches that one", async () => {
+  for (const kind of ["copy", "delete"] as const) {
+    reset();
+    const { ws } = make();
+    await ws.open(A);
+    batch.length = 0;
+    const saved: string[] = [];
+    ws.onDidSave.on((p) => saved.push(p));
+    batchStep = async () => { if (batch.length === 2) await ws.open(B); };
+    try {
+      const r = kind === "copy" ? await ws.copyMany([["x/1", "y/1"], ["x/2", "y/2"], ["x/3", "y/3"]]) : await ws.deleteMany(["x/1", "x/2", "x/3"]);
+      assert.equal("copied" in r ? r.copied : r.deleted, 2, kind);
+      assert.match(r.error ?? "", /another project/i);
+      assert.equal(batch.length, 2, kind);
+      assert.ok(batch.every((b) => !b.includes(B)), batch.join("\n"));
+      assert.deepEqual(saved, [], "nothing of the project open now was saved");
+    } finally { batchStep = async () => {}; }
+  }
 });
