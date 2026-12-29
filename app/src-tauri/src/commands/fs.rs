@@ -224,10 +224,8 @@ pub(crate) async fn fs_copy(from: String, to: String) -> CmdResult<()> {
             };
             return backend::write_bytes(Path::new(&to), &bytes).map(|_| ());
         }
-        if let Some(parent) = Path::new(&to).parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-        }
-        std::fs::copy(&from, &to).map(|_| ()).map_err(|e| format!("{from} → {to}: {e}"))
+        // In one step: a copy cut short (a full disk) leaves the file that was there.
+        w3proj::atomic::copy(Path::new(&from), Path::new(&to)).map_err(|e| format!("{from} → {to}: {e}"))
     })
     .await
     .map_err(err)?
