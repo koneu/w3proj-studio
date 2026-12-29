@@ -43,7 +43,7 @@ third-party maps aren't in the repository; worktrees find it through the main ch
 `W3PROJ_CORPUS=<folder>`: put `.w3x`, `.w3m` and `.w3n` files there, sub-folders are fine. On a Linux machine with the CI
 runner's copy (`/srv/w3proj-gate-corpus`), the gate reads that instead of `smoketest_maps`, so working in a project there
 doesn't fail it; refresh the copy after adding a map (docs/ci-self-hosted.md, "The runner's own corpus"). The game's install folder is
-read from `.game-path` in the main checkout (git-ignored; `scripts/setup-linux.sh` or `scripts/setup-windows.ps1` write
+read from `.game-path` in the main checkout (git-ignored; `scripts/setup-linux.sh` or `scripts/setup-windows.bat` write
 it) or `W3PROJ_GAME=<folder>`. Without them the commit gate still passes and the corpus tier fails: it never skips
 silently. Minimum on a fresh clone: Node 26+, `npm ci` in `app/` (also in every new worktree: the gate refuses to start without it), the Rust toolchain.
 

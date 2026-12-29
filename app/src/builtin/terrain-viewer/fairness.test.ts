@@ -110,3 +110,25 @@ test("more camps than ranks are said so, and bad choices fall back to the defaul
 test("cancelling the walk gives nothing", async () => {
   assert.equal(await computeFairness(mirrored(), { cancelled: () => true }), null);
 });
+
+test("a mirrored map gives both starts the same walks, whichever side of the mine each comes from", async () => {
+  // 60 x 40 cells, turned half round: mines and starts on cell edges, as the building grid puts them.
+  const w = 60, h = 40, blocked = new Uint8Array(w * h);
+  const stand = (cx: number, cy: number, half: number) => { for (let y = cy - half; y < cy + half; y++) for (let x = cx - half; x < cx + half; x++) blocked[y * w + x] = 1; };
+  const place = (cx: number, cy: number) => ({ x: cx * 32, y: cy * 32 });
+  const mines: [number, number][] = [[8, 20], [52, 20], [30, 8], [30, 32]];
+  for (const [x, y] of mines) stand(x, y, 4);
+  // Trees with a 4x4 texture, as OTtw and GTsh have: only cells two away from the middle are open.
+  const trees: [number, number][] = [[20, 4], [40, 36]];
+  for (const [x, y] of trees) stand(x, y, 2);
+  const r = (await computeFairness({
+    grid: { blocked, width: w, height: h, offsetX: 0, offsetY: 0 }, buildable: new Uint8Array(w * h), camps: [],
+    starts: [{ ...place(20, 20), player: 0 }, { ...place(40, 20), player: 1 }],
+    mines: mines.map(([x, y]) => ({ ...place(x, y), gold: 12500 })), trees: trees.map(([x, y]) => [x * 32, y * 32] as const),
+  }))!;
+  const row = (id: string) => r.rows.find((x) => x.id === id)!.cells.map((c) => c.value);
+  assert.equal(row("mine.own")[0], row("mine.own")[1]);
+  // Straight to the mine's near side: 12 cells between the middles, 4 of them the mine's, from the cell beside the start.
+  assert.equal(row("mine.own")[0], 7 * 32);
+  assert.deepEqual(row("lumber"), [2, 2], "trees with a 4x4 footprint count");
+});

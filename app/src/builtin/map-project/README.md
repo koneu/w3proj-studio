@@ -9,6 +9,7 @@ Reads a .w3x/.w3m or folder and unpacks it into the project (map/...); packs the
 
 ## Contributes
 - Commands (13): w3.project.open, w3.project.openRecent, w3.project.importMap, w3.project.importMapFolder, w3.project.syncFromMap, w3.project.pack, w3.project.packToGame, w3.project.packAs, w3.project.openInWorldEditor, and 4 more
+- MCP tools (1): pack_map
 - Settings (7): testMap.difficulty, testMap.profile, testMap.windowMode, testMap.assetMode, testMap.teenData, testMap.fixedSeed, and 1 more
 
 Full list: `extension.json` in this folder.

@@ -35,7 +35,7 @@ import { meleeFiles, savedMelee, startSurroundings } from "../../lib/terrain/mel
 import { jsonPathOf, mapStrings, projectOpening, readMapDoc, readMapDocStrict, requireMap, terrainFacts } from "../../lib/formats/mapdoc";
 import { checkMirror, mirrorArea, MirrorAbout, mirrorOn, mirroredChange, twinMayLand } from "../../lib/terrain/mirrorcentre";
 import { beyondPlayable, inArea, isBackdrop, isKeptClear, playableArea, readArea, type Area, type KeepClear } from "../../lib/terrain/area";
-import { DEFAULT_UNIT_SIZE, checkRoute, findPockets, nearestObject, type Grid } from "./pathcheck";
+import { DEFAULT_UNIT_SIZE, checkRoute, findPockets, narrowStrips, nearestObject, type Grid } from "./pathcheck";
 import { CAMP_SIGHT, campsOf } from "./meleecheck";
 import { clumpTypes, forestPlan, sameTypeShare } from "./forestfill";
 import { describeStyleTool } from "./styletool";
@@ -54,11 +54,11 @@ import { OUTSIDE_PLAYABLE } from "./selectionkeys";
 import { findSpots } from "./meleespots";
 import { resizedSize } from "../../lib/terrain/resize";
 import { removeFilterOf, removeIds, reservedWarning, reservedWarnings, selectRemovals, splitWater, thinSpots, thinningOf, twinKeep } from "./aiedits";
-import { checkWaterArgs, fillBasinAt, shiftWaterAt, dress, followGround, dropFallenSpecials, groundSlot, heightColors, heightGrid, hiddenInPicture, lineSpots, paintCorners, paintPath, pathingColors, roughenCorners, replaceByType, rowSpots, scatterSpots, seededRandom, swapTiles, sculptCorners, spotsAround, terrainSummary, type Dressing, setCliffs, setCliffType, setRamp, setUnitChoices, setWater, twinOf, whyNoRoom, withCliffTypes, type CliffKind, type UnitChoices, GROUND_KINDS, groundKind, groupSkipped, pocketSpots, type GroundKind, withTwin, boundsOf, freeShapeOf, inFreeShape, pointsOf } from "./aitools";
+import { checkWaterArgs, fillBasinAt, shiftWaterAt, dress, followGround, dropFallenSpecials, groundSlot, heightColors, heightGrid, hiddenInPicture, lineSpots, paintCorners, paintPath, pathingColors, roughenCorners, replaceByType, rowSpots, scatterSpots, seededRandom, swapTiles, sculptCorners, spotsAround, terrainSummary, type Dressing, setCliffs, setCliffType, setRamp, setUnitChoices, setWater, twinOf, whyNoRoom, withCliffTypes, type CliffKind, type UnitChoices, GROUND_KINDS, groundKind, groupSkipped, pocketSpots, type GroundKind, withTwin, twinPlace, boundsOf, freeShapeOf, inFreeShape, pointsOf, gridPlaces, setGroundGrid, shoreReport, heightSummary, missingTextureNote } from "./aitools";
 import type { McpCall } from "../../extensions/api";
 import { isTerrainText, w3eFromText, w3eToText } from "../../lib/terrain/w3etext";
 import { NO_WALK, NO_BUILD } from "../../lib/terrain/pathing";
-import { MCP_EDITS_SERVICE, type McpEditsService } from "../../extensions/services";
+import { MCP_EDITS_SERVICE, type McpEditsService, type TerrainOccupancy } from "../../extensions/services";
 import { onBoundary, drawnGroundTiles, savedTerrain, heightAt, parseW3e, waterSurfaceAt, writeW3e, type Terrain } from "../../lib/terrain/w3e";
 import { FILL_LIMIT } from "../../lib/terrain/watertools";
 import { readTerrainBytes, TERRAIN_PATHS } from "../../lib/terrain/w3etext";
@@ -95,6 +95,11 @@ function placedDoc<T>(name: string, text: string): T {
 /** How long an edit waits for the project's terrain editor while its tab is open but its editor isn't there (being
  *  opened again); a tab whose editor failed to open is given up on after it. */
 const REOPEN_WAIT_MS = 5000;
+
+/** The most areas one ground tool call takes. */
+const MAX_AREAS = 1000;
+/** How many of its skipped objects' numbers place_objects gives per reason. */
+const SKIPPED_INDEXES = 200;
 
 /** What the tools share with the editors the extension keeps. */
 export interface McpToolsHost {
@@ -399,6 +404,43 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
     return { changed, corners, objectsMoved: moved, ...(specialsRemoved ? { specialsRemoved } : {}) };
   };
 
+  /** The places one call changes: the call itself, or each entry of its `areas`, with the call's other arguments for what
+   *  an entry leaves out. `own`: the arguments an entry may give besides its area. */
+  const eachArea = (args: Record<string, unknown>, own: readonly string[]): Record<string, unknown>[] => {
+    const { areas, ...shared } = args;
+    if (areas === undefined) return [args];
+    if (!Array.isArray(areas) || !areas.length || areas.length > MAX_AREAS) throw new Error(`areas must list 1 to ${MAX_AREAS} areas.`);
+    const place = ["region", "left", "bottom", "right", "top", "points"], takes = [...place, ...own];
+    const both = place.filter((k) => shared[k] !== undefined);
+    if (both.length) throw new Error(`Give areas, or one area (${both.join(", ")}), not both.`);
+    return areas.map((a: unknown, i) => {
+      if (!a || typeof a !== "object" || Array.isArray(a)) throw new Error(`areas[${i}] must be an object, like { "left": 0, "bottom": 0, "right": 512, "top": 512 }.`);
+      const other = Object.keys(a).filter((k) => !takes.includes(k));
+      if (other.length) throw new Error(`areas[${i}] doesn't take ${other.join(", ")}. It takes: ${takes.join(", ")}.`);
+      return { ...shared, ...a };
+    });
+  };
+  /** `read` for each of a call's places; what it throws names the entry of `areas` it is about. */
+  const forEachArea = async <T>(args: Record<string, unknown>, places: Record<string, unknown>[], read: (place: Record<string, unknown>) => Promise<T>): Promise<T[]> => {
+    const out: T[] = [];
+    for (const [i, p] of places.entries()) {
+      try { out.push(await read(p)); } catch (e) { throw args.areas === undefined ? e : new Error(`areas[${i}]: ${errorText(e)}`); }
+    }
+    return out;
+  };
+  /** The changes of a call's places as one, in their order: all of them or, when one throws, none (editGround writes nothing then). */
+  const inTurn = (args: Record<string, unknown>, changes: readonly ((t: Terrain) => number[])[]) => (t: Terrain): number[] => {
+    if (args.areas === undefined) return changes[0](t);
+    const all = new Set<number>(), mirror = args.mirror;
+    let skipped = 0;
+    for (const [i, change] of changes.entries()) {
+      try { for (const c of change(t)) all.add(c); } catch (e) { throw new Error(`areas[${i}]: ${errorText(e)} Nothing was changed.`); }
+      if (mirror instanceof MirrorAbout) { skipped += mirror.skippedCorners; mirror.skippedCorners = 0; }
+    }
+    if (mirror instanceof MirrorAbout) mirror.skippedCorners = skipped;
+    return [...all];
+  };
+
   /** A place a tool names: [x, y], or a region's middle. */
   const readPlace = async (place: unknown, name: string): Promise<[number, number]> => {
     if (Array.isArray(place) && place.length === 2 && place.every((n) => typeof n === "number" && Number.isFinite(n))) return [place[0], place[1]];
@@ -567,7 +609,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
 
   /** What place_objects makes of the map as it is when its turn comes: the file its objects go in, what a dry run answers,
    *  the placing itself, and the answer after it. */
-  interface Placing { key: PlacedKey; dry(): Promise<object>; put(f: PlacedFile): Promise<void>; answer(): object }
+  interface Placing { key: PlacedKey; dry(): Promise<object>; put(f: PlacedFile): Promise<void>; answer(): Promise<object> }
   /** place_objects, also for the tools that place by it. `spots` (with the edit's title): the objects, worked out from the
    *  map in the same turn. */
   type PlaceTool = (args: Record<string, unknown>, call: McpCall, startedIn: string | null, spots?: { title: string; objects(): Promise<unknown[]> }) => Promise<object>;
@@ -671,7 +713,8 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
     }
     const data = await editor.screenshot(size, area, angle, colors, hide);
     const image = { type: "image", data, mimeType: "image/png" };
-    return area ? [image, { type: "text", text: `Shows ${area.name ?? "the area"} (x ${area.left} to ${area.right}, y ${area.bottom} to ${area.top}), outlined, with north up.` }] : image;
+    const texts = [area ? `Shows ${area.name ?? "the area"} (x ${area.left} to ${area.right}, y ${area.bottom} to ${area.top}), outlined, with north up.` : "", missingTextureNote(editor.missingTextures())].filter(Boolean);
+    return texts.length ? [image, ...texts.map((text) => ({ type: "text", text }))] : image;
   };
 
   return [
@@ -1122,17 +1165,31 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       return { seed, ...await editGround(startedIn, `Paint a path of ${tile}`, withTwin(args.mirror, { points: points as [number, number][], width: across }, (t, line) => withCliffTypes(t, paintPath(t, line.points as [number, number][], across, groundSlot(t, tile, kinds, own.get(t.tileset)), fray, flatten === true, random), kinds))) };
     }),
     tool("paint_terrain", async (args, _call, startedIn) => {
-      const { tile } = args;
-      if (typeof tile !== "string" || tile.length !== 4) throw new Error("tile must be four characters, like Lgrs. terrain_info lists them.");
-      const area = await readArea(w3, args);
-      if (!area) throw new Error("paint_terrain needs a region, or left, bottom, right and top.");
-      const known = (await loadTilesets(w3)).sets.flatMap((s) => s.tiles.map((t) => t.id));
-      if (!known.includes(tile)) throw new Error(`"${tile}" isn't one of the game's ground tiles. terrain_info lists them.`);
-      const edge = givenNumber("edge", args.edge, { min: 0, max: 1, fallback: 0.3 });
-      const shape = args.shape === "box" ? "box" : "ellipse";
+      const known = new Set((await loadTilesets(w3)).sets.flatMap((s) => s.tiles.map((t) => t.id)));
+      const patches = await forEachArea(args, eachArea(args, ["tile", "shape", "edge"]), async (a) => {
+        const { tile } = a;
+        if (typeof tile !== "string" || tile.length !== 4) throw new Error("tile must be four characters, like Lgrs. terrain_info lists them.");
+        const area = a.points === undefined ? await readArea(w3, a) : null;
+        if (!area) throw new Error("paint_terrain needs a region, or left, bottom, right and top.");
+        if (!known.has(tile)) throw new Error(`"${tile}" isn't one of the game's ground tiles. terrain_info lists them.`);
+        return { tile, area, edge: givenNumber("edge", a.edge, { min: 0, max: 1, fallback: 0.3 }), shape: a.shape === "box" ? "box" as const : "ellipse" as const };
+      });
       const seed = seedOf(args.seed), random = seededRandom(seed);
       const kinds = await cliffKinds(), own = await ownGroundLists();
-      return { seed, ...await editGround(startedIn, `Paint ${tile} in ${area.name ?? "an area"}`, withTwin(args.mirror, area, (t, a) => withCliffTypes(t, paintCorners(t, a, shape, groundSlot(t, tile, kinds, own.get(t.tileset)), edge, random), kinds))) };
+      const title = args.areas === undefined ? `Paint ${patches[0].tile} in ${patches[0].area.name ?? "an area"}` : `Paint ${patches.length} areas`;
+      return { seed, ...await editGround(startedIn, title, inTurn(args, patches.map(({ tile, area, edge, shape }) =>
+        withTwin(args.mirror, area, (t, a) => withCliffTypes(t, paintCorners(t, a, shape, groundSlot(t, tile, kinds, own.get(t.tileset)), edge, random), kinds))))) };
+    }),
+    tool("set_ground_grid", async (args, _call, startedIn) => {
+      const { points, values } = gridPlaces(args);
+      const tiles = [...new Set(values.filter((v) => typeof v === "string"))], levels = values.some((v) => typeof v === "number");
+      await knownTiles(tiles.map((v) => [`legend's tile`, v]));
+      if (args.cliffTile !== undefined && (typeof args.cliffTile !== "string" || !levels)) throw new Error("cliffTile must be a ground tile, like Lrok, and goes with cliff levels in the legend.");
+      const seed = seedOf(args.seed), random = seededRandom(seed);
+      const kinds = await cliffKinds(), own = await ownGroundLists();
+      // The twin's places in the same order (twinPlace turns a line point by point), so each keeps its value.
+      return { seed, places: points.length, ...await editGround(startedIn, `Ground grid of ${(args.rows as string[]).length} rows`,
+        withTwin(args.mirror, { points, width: 0 }, (t, at) => setGroundGrid(t, at.points, values, kinds, random, args.cliffTile as string | undefined, own.get(t.tileset))), levels) };
     }),
     tool("sculpt_terrain", async (args, _call, startedIn) => {
       const { mode, amount } = args;
@@ -1147,14 +1204,21 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
         passes: args.passes === undefined ? undefined : givenNumber("passes", args.passes, { min: 1, max: mode === "erode" ? MAX_ERODE_PASSES : MAX_SMOOTH_PASSES, whole: true, fallback: 1 }),
       };
       if (mode !== "smooth" && (smooth.strength !== undefined || (smooth.passes !== undefined && mode !== "erode"))) throw new Error("strength and passes are for smooth (passes also for erode).");
-      if (args.symmetric !== undefined && mode !== "roughen") throw new Error("symmetric is for roughen. The other modes take mirror, which gives both halves the same shape.");
+      if (args.symmetric !== undefined && mode !== "roughen" && mode !== "noise") throw new Error("symmetric is for roughen and noise. The other modes take mirror, which gives both halves the same shape.");
       if (args.scale !== undefined && mode !== "noise") throw new Error("scale is for noise.");
       if (args.talus !== undefined && mode !== "erode") throw new Error("talus is for erode.");
       const measured = measuring();
       if (mode === "noise") {
         // Smooth noise: hills about `scale` corners wide, up to `amount` world units (default 24) up or down.
         const scale = givenNumber("scale", args.scale, { min: 1, max: 64, fallback: 6 }), seed = seedOf(args.seed);
-        const done = await editGround(startedIn, `Noise on ground in ${shapeName(place)}`, measured.change(withTwinShape(args.mirror, place, (t, s) => noiseCorners(t, s, "ellipse", typeof amount === "number" ? amount : 24, seed, scale))));
+        // symmetric: a corner and its twin get the same noise; as for roughen, it changes the twin place too.
+        const symmetric = args.symmetric === true, about = symmetric && !mirrorOn(args.mirror) ? true : args.mirror;
+        const noise = (t: Terrain, s: ToolShape) => noiseCorners(t, s, "ellipse", typeof amount === "number" ? amount : 24, seed, scale, symmetric ? about : undefined);
+        const done = await editGround(startedIn, `Noise on ground in ${shapeName(place)}`, measured.change((t) => {
+          // A shape that is its own twin (the whole map) has both halves in it: once is enough, twice would double the noise.
+          const a = shapeBounds(place), b = twinPlace(a, t, about), itself = symmetric && place.kind !== "polygon" && place.kind !== "path" && a.left === b.left && a.bottom === b.bottom;
+          return itself ? noise(t, place) : withTwinShape(about, place, noise)(t);
+        }));
         return { seed, scale, ...done, ...measured.report(), ...whole };
       }
       if (mode === "erode") {
@@ -1172,7 +1236,6 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
         const done = await editGround(startedIn, `Roughen ground in ${shapeName(place)}`, measured.change(withTwinShape(symmetric && !mirrorOn(args.mirror) ? true : args.mirror, place, (t, s) => roughenCorners(t, s, "ellipse", typeof amount === "number" ? amount : 24, random, symmetric ? seed : undefined))));
         return { seed, ...done, ...measured.report(), ...whole };
       }
-      if (args.symmetric !== undefined) throw new Error("symmetric is for roughen. The other modes take mirror, which gives both halves the same shape.");
       if (args.hardEdge !== undefined && typeof args.hardEdge !== "boolean") throw new Error("hardEdge must be true or false.");
       const done = await editGround(startedIn, `${mode[0].toUpperCase()}${mode.slice(1)} ground in ${shapeName(place)}`, measured.change(withTwinShape(args.mirror, place, (t, s) => sculptCorners(t, s, "ellipse", mode, typeof amount === "number" ? amount : undefined, args.hardEdge === true, smooth))));
       return { ...done, ...measured.report(), ...whole };
@@ -1289,15 +1352,19 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       return { blocker: { id: blocker.id, cells: `${blocker.cells} x ${blocker.cells}`, name: blocker.name }, spots: plan.spots.length, keptOpen: plan.keptOpen, ...report };
     }),
     tool("set_cliff_level", async (args, _call, startedIn) => {
-      const { level, by, cliffTile } = args;
-      if ((level === undefined) === (by === undefined)) throw new Error("Give level, or by: one of them.");
-      for (const n of [level, by]) if (n !== undefined && !Number.isInteger(n)) throw new Error("level and by must be whole numbers.");
-      if (cliffTile !== undefined && typeof cliffTile !== "string") throw new Error("cliffTile must be a ground tile, like Lrok.");
-      const area = await readArea(w3, args);
-      if (!area) throw new Error("set_cliff_level needs a region, or left, bottom, right and top.");
+      const steps = await forEachArea(args, eachArea(args, ["level", "by", "cliffTile", "shape"]), async (a) => {
+        const { level, by, cliffTile } = a;
+        if ((level === undefined) === (by === undefined)) throw new Error("Give level, or by: one of them.");
+        for (const n of [level, by]) if (n !== undefined && !Number.isInteger(n)) throw new Error("level and by must be whole numbers.");
+        if (cliffTile !== undefined && typeof cliffTile !== "string") throw new Error("cliffTile must be a ground tile, like Lrok.");
+        const area = a.points === undefined ? await readArea(w3, a) : null;
+        if (!area) throw new Error("set_cliff_level needs a region, or left, bottom, right and top.");
+        return { area, cliffTile, shape: a.shape === "box" ? "box" as const : "ellipse" as const, target: { level: level as number | undefined, by: by as number | undefined } };
+      });
       const kinds = await cliffKinds(), own = await ownGroundLists();
-      const target = { level: level as number | undefined, by: by as number | undefined };
-      return editGround(startedIn, `Cliffs in ${area.name ?? "an area"}`, withTwin(args.mirror, area, (t, a) => setCliffs(t, a, args.shape === "box" ? "box" : "ellipse", target, kinds, cliffTile, own.get(t.tileset))), true);
+      const title = args.areas === undefined ? `Cliffs in ${steps[0].area.name ?? "an area"}` : `Cliffs in ${steps.length} areas`;
+      return editGround(startedIn, title, inTurn(args, steps.map(({ area, cliffTile, shape, target }) =>
+        withTwin(args.mirror, area, (t, a) => setCliffs(t, a, shape, target, kinds, cliffTile, own.get(t.tileset))))), true);
     }),
     tool("set_cliff_type", async (args, _call, startedIn) => {
       const { tile } = args;
@@ -1308,15 +1375,19 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       return editGround(startedIn, `Cliffs of ${tile} in ${area.name ?? "an area"}`, withTwin(args.mirror, area, (t, a) => setCliffType(t, a, args.shape === "box" ? "box" : "ellipse", tile, kinds, own.get(t.tileset))));
     }),
     tool("set_water", async (args, _call, startedIn) => {
-      const { mode, points, width } = checkWaterArgs(args);
-      const area = points ? null : await readArea(w3, args);
-      if (!points && !area) throw new Error("set_water needs points, a region, or left, bottom, right and top.");
-      const place = area ?? { points: points!, width };
-      const kinds = await cliffKinds();
-      const where = area ? area.name ?? "an area" : "a line";
-      const surface = typeof args.surface === "number" ? args.surface : undefined;
+      const waters = await forEachArea(args, eachArea(args, ["mode", "width", "surface", "shape"]), async (a) => {
+        const { mode, points, width } = checkWaterArgs(a);
+        const area = points ? null : await readArea(w3, a);
+        if (!points && !area) throw new Error("set_water needs points, a region, or left, bottom, right and top.");
+        return { mode, place: area ?? { points: points!, width }, where: area ? area.name ?? "an area" : "a line", shape: a.shape === "box" ? "box" as const : "ellipse" as const, surface: typeof a.surface === "number" ? a.surface : undefined };
+      });
+      const kinds = await cliffKinds(), { mode, where } = waters[0];
+      const title = args.areas === undefined ? `${mode === "dry" ? "Dry out" : `${mode[0].toUpperCase()}${mode.slice(1)} water in`} ${where}` : `Water in ${waters.length} areas`;
+      const change = inTurn(args, waters.map((w) => withTwin(args.mirror, w.place, (t, at) => setWater(t, at, w.shape, w.mode, kinds, w.surface))));
+      let shore: ReturnType<typeof shoreReport> = {};
       // Spread changes no cliff level: no cliff models to plan again.
-      return editGround(startedIn, `${mode === "dry" ? "Dry out" : `${mode[0].toUpperCase()}${mode.slice(1)} water in`} ${where}`, withTwin(args.mirror, place, (t, where_) => setWater(t, where_, args.shape === "box" ? "box" : "ellipse", mode, kinds, surface)), mode !== "spread");
+      const done = await editGround(startedIn, title, (t) => { const touched = change(t); shore = shoreReport(t, touched); return touched; }, waters.some((w) => w.mode !== "spread"));
+      return { ...done, ...shore };
     }),
     tool("fill_basin", async (args, _call, startedIn) => {
       const [x, y] = await readPlace(args.at, "at");
@@ -1360,7 +1431,8 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       if (!Number.isInteger(wide) || (wide as number) < 2 || (wide as number) > 16 || (wide as number) % 2) throw new Error("width must be an even number of tiles, from 2 to 16.");
       return editGround(startedIn, remove === true ? "Remove a ramp" : "Build a ramp", withTwin(mirror, [x, y] as const, (t, [px, py]) => setRamp(t, px, py, wide as number, remove === true)));
     }),
-    w3.mcp.registerTool("check_melee", async ({ unitSize, summary }) => {
+    w3.mcp.registerTool("check_melee", async ({ unitSize, summary, narrowPaths }) => {
+      if (narrowPaths !== undefined && typeof narrowPaths !== "boolean") throw new Error("narrowPaths must be true or false.");
       const problems = await w3.services.get<ProblemsService>(PROBLEMS_SERVICE).catch(() => null);
       const refused = await problems?.meleeRefusal();
       if (refused) throw new Error(`check_melee: ${refused}`);
@@ -1372,7 +1444,11 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       // Every run is what the next "changes" compares with, whatever its own summary; only for the project it was of.
       const before = lastMelee?.root === root ? lastMelee.findings : null;
       if (w3.workspace.project()?.root === root) lastMelee = { root, findings: report.findings };
-      return meleeView(report, summary, before);
+      const view = meleeView(report, summary, before);
+      if (!narrowPaths) return view;
+      const { strips } = narrowStrips(await walkGrid(handle));
+      // A line each: position and size as text.
+      return { ...view, narrowPaths: strips.slice(0, 500).map((s) => `${s.at[0]}, ${s.at[1]} (${s.cells} cells)`), ...(strips.length > 500 ? { moreNarrowPaths: strips.length - 500 } : {}) };
     }),
     w3.mcp.registerTool("find_spots", async (given) => {
       const { kind, count, mirror } = await withMirrorCentre(given);
@@ -1408,6 +1484,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       };
     }),
     w3.mcp.registerTool("terrain_info", async (args) => {
+      if (args.heights !== undefined && typeof args.heights !== "boolean" && args.heights !== "summary") throw new Error('heights must be true (rows of heights) or "summary".');
       const doc = await terrainDoc("read");
       const t = doc.terrain;
       const whole = { left: t.offsetX, bottom: t.offsetY, right: t.offsetX + (t.width - 1) * 128, top: t.offsetY + (t.height - 1) * 128 };
@@ -1425,7 +1502,8 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
         ...(bounds ? { playable: bounds } : {}), ...(past ? { warning: past } : {}),
         tilesInMap: inMap, otherTilesOfTheTileset: tiles.filter((id) => !inMap.includes(id)),
         tilesets: sets.map((s) => ({ id: s.id, name: s.name })),
-        ...(args.heights === true ? { heights: heightGrid(t, area) } : {}),
+        // A row is one line of text: a list of numbers would take a line each.
+        ...(args.heights === true ? { heights: (({ rows, ...grid }) => ({ ...grid, rows: rows.map((r) => r.join(" ")) }))(heightGrid(t, area)) } : args.heights === "summary" ? { heights: heightSummary(t, area) } : {}),
       };
     }),
     w3.mcp.registerTool("describe_style", describeStyleTool(w3, terrainDoc, walkSource)),
@@ -1515,7 +1593,8 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       const edge = await playable().catch(() => null);
       const whole = wholeMap(handle);
       const pathing = await handle.pathing();
-      const why = (x: number, y: number, what: { kind: string; id: string }) => whyNoRoom(handle.terrain, pathing, nearestObject(handle.objects.list(), [x, y]), x, y, what);
+      const why = async (x: number, y: number, what: { kind: string; id: string }, reaches: () => ReturnType<TerrainOccupancy["blockedBy"]>) =>
+        whyNoRoom(handle.terrain, pathing, nearestObject(handle.objects.list(), [x, y]), x, y, what, await reaches());
       const random = typeof seed === "number" ? seededRandom(seed) : Math.random;
       const skipped: { index: number; id: string; x: number; y: number; reason: string }[] = [];
       const shifted: { index: number; id: string; from: [number, number]; to: [number, number] }[] = [];
@@ -1545,10 +1624,19 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
         ...(builtOn.size ? { onReserved: [...builtOn].map(([area, count]) => ({ area, objects: count })) } : {}),
         ...(warnedCount ? { warnings: warned, warningCount: warnedCount } : {}),
       });
+      /** What was placed (a dry run: would be), for the note on types without a model. */
+      const went: { id: string; variation?: number; position: number[] }[] = [];
+      /** The types among them a graphics mode of the map has no model of, as the Problems view says it: they stand there
+       *  unseen. Only a note: without the Problems service, or when it can't tell, there is none. */
+      const invisible = async () => {
+        const problems = went.length ? await w3.services.get<ProblemsService>(PROBLEMS_SERVICE).catch(() => null) : null;
+        const messages = await problems?.invisibleModels(key, went).catch(() => []) ?? [];
+        return messages.length ? { invisibleModels: messages } : {};
+      };
       /** Works out what fits; `place` then puts it there. A dry run marks what it finds on a copy of the
        *  editor's map of what's taken, so it refuses the same overlaps among its own objects a real run does. */
       const plan = async (place: ((o: typeof wanted[number], i: number, x: number, y: number, facing: number) => Promise<void>) | null) => {
-        skipped.length = shifted.length = 0;
+        skipped.length = shifted.length = went.length = 0;
         builtOn.clear();
         warned.length = warnedCount = 0;
         // A real run marks a copy too: the editor's map is dropped once the edit lands, and one refused after some
@@ -1576,6 +1664,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
           const snap = (px: number, py: number) => key === "units" ? handle.objects.buildingSpot(id, px, py)
             : handle.objects.placedSpot(kindOf, id, px, py, angle).then((at) => [at.x, at.y] as const);
           const fitsAt = (px: number, py: number, ang: number) => fitsSnapped(snap, (sx, sy) => roomOf(kindOf)!.fits(kindOf, id, sx, sy, ang), px, py);
+          const inTheWay = async (px: number, py: number, ang: number) => roomOf(kindOf)?.blockedBy(kindOf, id, ...await snap(px, py), ang) ?? null;
           const area = keptOff(x, y);
           if (area || (room && !joins && !isBackdrop(kindOf, x, y, edge, whole) && !(await fitsAt(x, y, angle)))) {
             spot = null;
@@ -1584,12 +1673,14 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
             }
             if (!spot) {
               skipped.push({ index: i, id, x, y, reason: area ? `it's on the reserved area "${area.name}" (ignoreReserved: true places it there anyway)`
-                : edge && !inArea(x, y, edge) ? "units and items can't stand outside the playable map" : why(x, y, { kind: kindOf, id }) });
+                : edge && !inArea(x, y, edge) ? "units and items can't stand outside the playable map" : await why(x, y, { kind: kindOf, id }, () => inTheWay(x, y, angle)) });
               continue;
             }
             shifted.push({ index: i, id, from: [x, y], to: spot });
           }
-          const twin = mirrorOn(mirror) ? twinOf(spot[0], spot[1], mirrorArea(mirror, whole)) : null;
+          // The twin of where it lands, not of the place asked for: half way between two places of its grid both would be
+          // rounded the same way, and the twin came to stand (or found no room) a step beside the mirrored place.
+          const lands = mirrorOn(mirror) ? await snap(spot[0], spot[1]) : null, twin = lands ? twinOf(lands[0], lands[1], mirrorArea(mirror, whole)) : null;
           // With mirrorCentre playable a twin outside the playable area is skipped (never written off the area).
           if (twin && !twinMayLand(mirror, whole, twin[0], twin[1])) {
             skipped.push({ index: i, id, x, y, reason: `its twin at ${Math.round(twin[0])}, ${Math.round(twin[1])} is outside the playable area` });
@@ -1603,7 +1694,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
             continue;
           }
           if (paired && room && !isBackdrop(kindOf, twin[0], twin[1], edge, whole) && !(await fitsAt(twin[0], twin[1], twinAngle))) {
-            skipped.push({ index: i, id, x, y, reason: `its twin at ${Math.round(twin[0])}, ${Math.round(twin[1])} has no room: ${why(twin[0], twin[1], { kind: kindOf, id })}` });
+            skipped.push({ index: i, id, x, y, reason: `its twin at ${Math.round(twin[0])}, ${Math.round(twin[1])} has no room: ${await why(twin[0], twin[1], { kind: kindOf, id }, () => inTheWay(twin[0], twin[1], twinAngle))}` });
             continue;
           }
           await place?.(o, i, spot[0], spot[1], facing);
@@ -1618,11 +1709,12 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
             if (marks) await room?.mark(kindOf, id, ...await snap(twin[0], twin[1]), twinAngle);
           }
           placed += paired ? 2 : 1;
+          if (!place) for (const at of paired ? [spot, twin] : [spot]) went.push({ id, variation: o.variation, position: [...at] });
         }
         return placed;
       };
       let placed = 0;
-      const dry = async () => ({ wouldPlace: await plan(null), shifted, skipped: skipped.length, skippedByReason: groupSkipped(skipped), ...onReserved() });
+      const dry = async () => ({ wouldPlace: await plan(null), shifted, skipped: skipped.length, skippedByReason: groupSkipped(skipped, 3, SKIPPED_INDEXES), ...onReserved(), ...await invisible() });
       const put = async (f: PlacedFile) => {
         // The gold new units get, as the palette's (a map whose ability data can't be read: the game's).
         const startGold = key === "units" ? await loadStartGold(w3).catch(() => DEFAULT_START_GOLD) : DEFAULT_START_GOLD;
@@ -1636,10 +1728,11 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
             markBackdrop(entry, entry.position[0], entry.position[1], edge);
           }
           giveProps(entry, i);
+          went.push(entry);
         });
         if (!placed) throw new Error(`Nothing was placed: ${JSON.stringify(groupSkipped(skipped))}`);
       };
-      return { key, dry, put, answer: () => ({ placed, shifted, skipped: skipped.length, skippedByReason: groupSkipped(skipped), ...onReserved() }) };
+      return { key, dry, put, answer: async () => ({ placed, shifted, skipped: skipped.length, skippedByReason: groupSkipped(skipped, 3, SKIPPED_INDEXES), ...onReserved(), ...await invisible() }) };
     })),
     tool("scatter_objects", async (args, _call, startedIn) => {
       const ids = args.ids;

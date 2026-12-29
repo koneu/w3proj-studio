@@ -179,7 +179,8 @@ const X11_HELPER = repoPath("app", "scripts", "we-x11.py");
  *  the probe fails the test, with what the helper printed. Returns true when the test should end (skipped). */
 function skipWithoutPython(t, probe) {
   if (probe.status === 0 && !probe.error) return false;
-  if (probe.error?.code === "ENOENT") { t.skip("python3 isn't here"); return true; }
+  // 9009: Windows' own python3, which only points to the Microsoft Store.
+  if (probe.error?.code === "ENOENT" || (process.platform === "win32" && probe.status === 9009)) { t.skip("python3 isn't here"); return true; }
   if (!probe.error && /No module named 'PIL'/.test(probe.stderr ?? "")) { t.skip("python3 has no Pillow"); return true; }
   assert.fail(`the we-x11.py probe failed (status ${probe.status}${probe.error ? `, ${probe.error.message}` : ""}): ${probe.stderr}`);
 }

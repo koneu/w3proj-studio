@@ -832,3 +832,12 @@ test("noise adds seeded smooth noise inside the shape, fading to nothing at its 
   assert.ok(eroded.length > 50 && at(hillT, 8, 8) < top);
   assert.equal(sum(), total);
 });
+
+test("missingTextureNote names the textures objects use and their types, up to ten, and nothing when none is used", () => {
+  const one = { texture: "Textures\\Whale.blp", error: "not found", ids: ["NWwh", "ZWbg"] };
+  assert.equal(aitools.missingTextureNote([]), "");
+  assert.equal(aitools.missingTextureNote([{ ...one, ids: [] }]), "");
+  assert.match(aitools.missingTextureNote([one]), /Textures\\Whale\.blp \(used by NWwh, ZWbg\): not found$/);
+  const many = aitools.missingTextureNote(Array.from({ length: 12 }, (_, i) => ({ ...one, texture: `T${i}` })));
+  assert.ok(many.includes("T9 ") && !many.includes("T10 ") && many.endsWith("and 2 more"), many);
+});

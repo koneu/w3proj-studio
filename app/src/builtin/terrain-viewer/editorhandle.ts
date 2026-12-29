@@ -137,15 +137,15 @@ export function createEditorHandle(sess: TerrainSession, dd: EditorHandleHost) {
   let freeView: { before: { target: [number, number, number]; yaw: number; pitch: number; distance: number; fov: number } } | null = null;
   /** Names over the map from tool groups. */
   let labels: MapLabel[] = [];
-  const buildOccupancy = async (withoutDoodads: boolean) => {
-    const data = await pathing();
+  /** The placed objects that take room, as Occupancy takes them. */
+  const roomPlaced = (withoutDoodads: boolean) => {
     const kindOf = (id: string) => (sess.objects.ctx?.skins.get(id) ?? sess.objects.ctx?.skins.get(sess.objects.ctx.bases.get(id) ?? ""))?.kind;
-    const placed = [
+    return [
       ...(sess.dooFile?.list ?? []).filter((entry) => !withoutDoodads || kindOf(entry.id) === "w3b").map((entry) => ({ entry, kind: "w3d" })),
       ...(sess.unitsFile?.list ?? []).map((entry) => ({ entry, kind: unitsEntryKind(entry, kindOf(entry.id)) })),
     ];
-    return Occupancy.build(terrain, data, placed);
   };
+  const buildOccupancy = async (withoutDoodads: boolean) => Occupancy.build(terrain, await pathing(), roomPlaced(withoutDoodads));
   const occupancy = (withoutDoodads = false) => {
     if (withoutDoodads) return buildOccupancy(true);
     occupancyPromise ??= buildOccupancy(false);
@@ -453,6 +453,7 @@ export function createEditorHandle(sess: TerrainSession, dd: EditorHandleHost) {
             const fp = await occ.footprint(id, kind);
             return !fp || occ.fits(fp, x, y, angle);
           },
+          blockedBy: async (kind, id, x, y, angle) => { const fp = await occ.footprint(id, kind); return fp && occ.blockedBy(fp, x, y, angle, roomPlaced(opts?.withoutDoodads === true)); },
           mark: async (kind, id, x, y, angle) => { const fp = await occ.footprint(id, kind); if (fp) occ.mark(fp, x, y, angle); },
         });
         return wrap(await occupancy(opts?.withoutDoodads === true));

@@ -5,6 +5,9 @@
   "description": "Import, sync and pack .w3x maps; round-trip with the World Editor and the game.",
   "activationEvents": ["onStartup"],
   "contributes": {
+    "mcpTools": [
+      {"name":"pack_map","when":"map","description":"Packs the project into its map file (the release output, as Pack Release does) and answers with the path: the last step of a job, when the user wants the map itself. First it brings the script, pathing, shadows and minimap up to date and runs the checks of list_problems; with errors it stops and names them. Refused while the user has unsaved changes. It replaces the file packed before; it doesn't start the game. Needs the setting mcp.writeTools.","inputSchema":{"type":"object","required":[],"properties":{"ignoreProblems":{"type":"boolean","description":"Pack although the checks found errors."}}}}
+    ],
     "commands": [
       { "id": "w3.project.open", "menu": "File:2:1", "title": "Open Project Folder…", "category": "Project", "keybinding": "ctrl+o" },
       { "id": "w3.project.openRecent", "menu": "File:2:1.5", "title": "Open Recent…", "category": "Project" },

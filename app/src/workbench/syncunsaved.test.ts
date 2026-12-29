@@ -92,6 +92,7 @@ async function app(opts: { mode?: string; wouldDelete?: boolean; during?: () => 
       },
       listen: async (name: string, fn: (e: unknown) => Promise<unknown>) => { listeners.set(name, fn); return none; },
     },
+    mcp: { registerTool: () => none },
     commands: { execute: async () => {}, register: (id: string, fn: (...a: unknown[]) => Promise<unknown>) => { commands.set(id, fn); return none; } },
     editors,
     window: {
