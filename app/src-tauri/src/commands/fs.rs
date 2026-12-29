@@ -335,7 +335,7 @@ mod fs_tests {
     /// script lock after this one. A read doesn't wait (control).
     #[test]
     fn the_page_writes_wait_while_a_pack_reads_the_project() {
-        use crate::commands::waits_while_a_pack_reads;
+        use crate::commands::{runs_while_a_pack_reads, waits_while_a_pack_reads};
         let (dir, root) = project();
         let s = |p: PathBuf| p.to_string_lossy().into_owned();
         let (text, script, bytes) = (dir.join("map/sub/t.txt"), dir.join("map/war3map.j"), dir.join("map/sub/b.bin"));
@@ -365,7 +365,7 @@ mod fs_tests {
         assert!(waits_while_a_pack_reads(move || fs_remove_held(r, p).unwrap()), "fs_remove_held");
         assert!(!dir.join("build/campaign-maps/1-1").exists());
         let p = s(script.clone());
-        assert!(!waits_while_a_pack_reads(move || drop(fs_read_text(p).unwrap())), "fs_read_text only reads");
+        assert!(runs_while_a_pack_reads(move || drop(fs_read_text(p).unwrap())), "fs_read_text only reads");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

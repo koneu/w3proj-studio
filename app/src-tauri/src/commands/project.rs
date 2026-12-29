@@ -343,33 +343,35 @@ mod pack_tests {
     /// no such project); looking for them doesn't (control).
     #[test]
     fn fixing_a_stray_waits_while_a_pack_reads_the_project() {
-        use crate::commands::waits_while_a_pack_reads;
+        use crate::commands::{runs_while_a_pack_reads, waits_while_a_pack_reads};
         use tauri::async_runtime::block_on;
         let root = std::env::temp_dir().join("w3proj-stray-lock-test-none").to_string_lossy().into_owned();
         let (r, p) = (root.clone(), format!("{root}/a.txt"));
         assert!(waits_while_a_pack_reads(move || drop(block_on(project_fix_stray(r, p)))), "project_fix_stray");
-        assert!(!waits_while_a_pack_reads(move || drop(block_on(project_strays(root)))), "project_strays only reads");
+        assert!(runs_while_a_pack_reads(move || drop(block_on(project_strays(root)))), "project_strays only reads");
     }
 
     /// Unpacking into a project waits while a pack reads it, then writes it. A checkpoint unpacked below build/checkpoints/
     /// doesn't wait; a folder of that name that isn't a project's does.
     #[test]
     fn an_unpack_waits_while_a_pack_reads_the_project() {
-        use crate::commands::waits_while_a_pack_reads;
+        use crate::commands::{runs_while_a_pack_reads, waits_while_a_pack_reads};
         let dir = std::env::temp_dir().join(format!("w3proj-unpack-lock-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let map = dir.join("mini.w3x");
         w3proj::pack(&fixture(), Some(&map), &registry()).unwrap();
-        let waits = |to: &Path| {
+        let unpack = |to: &Path| {
             let (map, to) = (map.clone(), to.to_path_buf());
-            waits_while_a_pack_reads(move || drop(unpack_held(&map, &to, &registry(), &UnpackOptions::default()).unwrap()))
+            move || drop(unpack_held(&map, &to, &registry(), &UnpackOptions::default()).unwrap())
         };
+        let waits = |to: &Path| waits_while_a_pack_reads(unpack(to));
         let project = dir.join("project");
         assert!(waits(&project), "project_unpack");
         assert!(project.join("w3proj.toml").is_file() && project.join("map/war3map.w3i.json").is_file());
         let checkpoint = project.join("build/checkpoints/.scratch");
-        assert!(!waits(&checkpoint), "a checkpoint looked at");
+        // The unpack itself may take longer than what counts as waiting: it has to end while the writes are held.
+        assert!(runs_while_a_pack_reads(unpack(&checkpoint)), "a checkpoint looked at");
         assert!(checkpoint.join("map/war3map.w3i.json").is_file());
         assert!(!checkpoint_folder(&project.join("build/checkpoints/../../map")) && !checkpoint_folder(&project.join("build/checkpoints")));
         assert!(waits(&dir.join("build/checkpoints/x")), "not a project's checkpoints");

@@ -67,7 +67,7 @@ pub(crate) async fn objects_check(root: String) -> CmdResult<Vec<w3proj::object_
 #[cfg(test)]
 mod lock_tests {
     use super::*;
-    use crate::commands::waits_while_a_pack_reads;
+    use crate::commands::{runs_while_a_pack_reads, waits_while_a_pack_reads};
 
     /// Both exports wait while a pack reads the project and write afterwards; importing the file back doesn't (control).
     #[test]
@@ -81,7 +81,7 @@ mod lock_tests {
         assert!(waits_while_a_pack_reads(move || objects_export("war3map.w3u".into(), t, p).unwrap()), "objects_export");
         let p = all.clone();
         assert!(waits_while_a_pack_reads(move || w3o_export(vec![W3oPart { kind: "w3u".into(), text }], p).unwrap()), "w3o_export");
-        assert!(!waits_while_a_pack_reads(move || drop(objects_import("war3map.w3u".into(), one).unwrap())), "objects_import only reads");
+        assert!(runs_while_a_pack_reads(move || drop(objects_import("war3map.w3u".into(), one).unwrap())), "objects_import only reads");
         assert_eq!(w3o_import(all).unwrap().len(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }

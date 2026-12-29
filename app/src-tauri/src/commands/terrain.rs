@@ -157,7 +157,7 @@ pub(crate) async fn terrain_whole(root: String) -> CmdResult<Value> {
 #[cfg(test)]
 mod lock_tests {
     use super::*;
-    use crate::commands::waits_while_a_pack_reads;
+    use crate::commands::{runs_while_a_pack_reads, waits_while_a_pack_reads};
     use tauri::async_runtime::block_on;
 
     /// Each terrain writer waits while a pack reads the project (`backend::triggers::hold_writes`), whatever it then
@@ -176,7 +176,7 @@ mod lock_tests {
         let r = root.clone();
         assert!(waits_while_a_pack_reads(move || drop(block_on(terrain_set_open(r, Vec::new())))), "terrain_set_open");
         let r = root.clone();
-        assert!(!waits_while_a_pack_reads(move || drop(block_on(terrain_open_state(r)))), "terrain_open_state only reads");
+        assert!(runs_while_a_pack_reads(move || drop(block_on(terrain_open_state(r)))), "terrain_open_state only reads");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

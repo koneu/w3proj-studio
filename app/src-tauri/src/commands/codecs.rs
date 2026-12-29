@@ -91,7 +91,7 @@ pub(crate) fn format_customize(root: String, name: String) -> CmdResult<String> 
 #[cfg(test)]
 mod lock_tests {
     use super::*;
-    use crate::commands::waits_while_a_pack_reads;
+    use crate::commands::{runs_while_a_pack_reads, waits_while_a_pack_reads};
 
     /// `codec_write` waits while a pack reads the project, whatever it then answers (here a refusal: no such project);
     /// decoding a file doesn't (control).
@@ -100,7 +100,7 @@ mod lock_tests {
         let root = std::env::temp_dir().join("w3proj-codec-lock-test-none").to_string_lossy().into_owned();
         let r = root.clone();
         assert!(waits_while_a_pack_reads(move || drop(codec_write_held(&r, "map/war3map.doo", "{}", &[]))), "codec_write");
-        assert!(!waits_while_a_pack_reads(move || drop(backend::codec_decode(&root, "map/war3map.doo", &[]))), "codec_decode only reads");
+        assert!(runs_while_a_pack_reads(move || drop(backend::codec_decode(&root, "map/war3map.doo", &[]))), "codec_decode only reads");
     }
 
     /// `format_customize` waits while a pack reads the project, then writes the definition.
