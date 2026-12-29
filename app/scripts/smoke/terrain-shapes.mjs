@@ -3,7 +3,7 @@
 // app-smoke.mjs runs them: its runner, shared helpers, --only map and CHECKS table are there.
 
 import { deflateSync, crc32 } from "node:zlib";
-import { heightKit, Hands, join, lit, mkdirSync, restoreWindow, rmSync, settled, sleep, snapshot, work, writeFileSync } from "../app-smoke.mjs";
+import { heightKit, heightRowsOf, Hands, join, lit, mkdirSync, restoreWindow, rmSync, settled, sleep, snapshot, work, writeFileSync } from "../app-smoke.mjs";
 
 /** A terrace with a rock slope and a ramp made by one make_terrace call on a new map, read back through terrain_info
  *  (heights and the tile at single corners): the slope's corners rock, the ramp's floor not; line_rim_blockers walls the
@@ -25,7 +25,8 @@ async function terraceTools(page, found) {
     /** World heights at corners (128 apart) through terrain_info's heights grid. */
     const heights = async () => {
       const h = json(await k.tool("terrain_info", { left: -1792, bottom: -1792, right: 1792, top: 1792, heights: true })).heights;
-      return (x, y) => h.rows[Math.round((h.top - y) / h.cellSize)]?.[Math.round((x - h.left) / h.cellSize)];
+      const rows = heightRowsOf(h);
+      return (x, y) => rows[Math.round((h.top - y) / h.cellSize)]?.[Math.round((x - h.left) / h.cellSize)];
     };
     /** The ground tile at one corner, through terrain_info. */
     const tileAt = async (x, y) => json(await k.tool("terrain_info", { left: x - 1, bottom: y - 1, right: x + 1, top: y + 1 })).groundTiles.map((g) => g.id).join();
@@ -141,7 +142,7 @@ async function heightMapTools(page, found) {
     mkdirSync(files, { recursive: true });
     const run = (id, arg) => page.evaluate(`w3.commands.execute(${lit(id)}, ${lit(arg)}).then((r) => ({ ok: r }), (e) => ({ error: String(e) }))`);
     const heightRows = async () => json(await k.tool("terrain_info", { left: -1792, bottom: -1792, right: 1792, top: 1792, heights: true })).heights;
-    const at = (h, x, y) => h.rows[Math.round((h.top - y) / h.cellSize)]?.[Math.round((x - h.left) / h.cellSize)];
+    const at = (h, x, y) => heightRowsOf(h)[Math.round((h.top - y) / h.cellSize)]?.[Math.round((x - h.left) / h.cellSize)];
     const mapFiles = () => snapshot(join(k.root, "map"));
     const same = (a, b) => a.size === b.size && [...a].every(([name, sum]) => b.get(name) === sum);
     const differing = (a, b) => [...new Set([...a.keys(), ...b.keys()])].filter((n) => a.get(n) !== b.get(n)).join(", ");

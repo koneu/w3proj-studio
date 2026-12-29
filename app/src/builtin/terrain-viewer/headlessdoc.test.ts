@@ -1,227 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MCP_EDITS_SERVICE, type McpEditsService } from "../../extensions/services";
-import type { McpToolHandler, W3Api } from "../../extensions/api";
-import { writeW3e } from "../../lib/terrain/w3e";
-import { w3eToText } from "../../lib/terrain/w3etext";
-import { projectOpening } from "../../lib/formats/mapdoc";
-import { openHeadlessTerrainDoc } from "./headlessdoc";
-import { registerMcpTools } from "./mcptools";
-import { newTerrain, type NewMapOptions } from "./newmap";
-
-function slk(rows: string[][]) {
-  const out = ["ID;PWXL;N;E"];
-  rows.forEach((row, y) => row.forEach((v, x) => {
-    if (v !== "") out.push(`C;X${x + 1};Y${y + 1};K"${v}"`);
-  }));
-  return [...out, "E"].join("\r\n");
-}
-
-/** An opaque magenta picture of 4 x 4 cells: what a tree blocks. */
-function treeTga(): Uint8Array {
-  const head = new Uint8Array(18);
-  head[2] = 2; head[12] = 4; head[14] = 4; head[16] = 24;
-  return new Uint8Array([...head, ...Array.from({ length: 16 }, () => [255, 0, 255]).flat()]);
-}
-
-/** `confirm`: the user's answer to an AI tool's question; `unsaved`: the files with unsaved changes; `queued`: edits go
- *  one after the other, bound to their project, as through the real edit list; `project`: the project open now; `liveEditor`: the terrain editor. */
-function makeFixture(w3iText?: string, opts: { ownEditor?: () => unknown; openPaths?: () => string[]; confirm?: () => Promise<boolean>; unsaved?: () => string[];
-  queued?: boolean; project?: () => { root: string; open: number }; liveEditor?: () => Promise<unknown>; checkpoint?: () => void; create?: () => void; beforeWrite?: () => Promise<void> } = {}) {
-  /** What New Map did: the project made, the tabs closed, the project opened. */
-  const switched: string[] = [];
-  const terrain = newTerrain({
-    width: 32,
-    height: 32,
-    tileset: "L",
-    groundTiles: ["Ldrt", "Lgrs"],
-    cliffTiles: ["CLdi"],
-    baseTile: "Ldrt",
-    layer: 2,
-    water: "none",
-    noise: false,
-    customTiles: false,
-  } as unknown as NewMapOptions);
-
-  const projectFiles = new Map<string, string>([
-    ["map/war3map.w3e.txt", w3eToText(writeW3e(terrain))],
-    ["map/war3map.doo.json", JSON.stringify({ version: 8, subversion: 11, skinIds: true, doodads: [], specials: [] })],
-    ["map/war3mapUnits.doo.json", JSON.stringify({ version: 8, subversion: 11, skinIds: true, units: [] })],
-    ["map/war3map.w3i.json", w3iText ?? JSON.stringify({
-      editorVersion: 6090,
-      tileset: "L",
-      playableWidth: 32,
-      playableHeight: 32,
-      cameraBounds: [0, 0, 0, 0, 0, 0, 0, 0],
-      cameraComplements: [0, 0, 0, 0],
-    })],
-  ]);
-
-  const gameFiles: Record<string, string> = {
-    "UI\\WorldEditData.txt": "[TileSets]\r\nL=Lordaeron Summer\r\n",
-    "TerrainArt\\Terrain.slk": slk([
-      ["tileID", "comment", "walkable", "flyable", "buildable"],
-      ["Ldrt", "Dirt", "1", "1", "1"],
-      ["Lgrs", "Grass", "1", "1", "1"],
-    ]),
-    "TerrainArt\\CliffTypes.slk": slk([
-      ["cliffID", "groundTile"],
-      ["CLdi", "Ldrt"],
-      ["CLgr", "Lgrs"],
-    ]),
-    "TerrainArt\\Water.slk": slk([["waterID", "height"], ["LSha", "-0.7"]]),
-    "Doodads\\Doodads.slk": slk([["doodID", "pathTex"], ["LD00", "_"], ["LD01", "PathTextures\\4x4Default.tga"]]),
-    "Doodads\\DoodadSkins.txt": "[LD00]\r\nfile=Doodads\\Test\r\nminScale=0.8\r\nmaxScale=1.2\r\ncanPlaceRandScale=1\r\nnumVar=1\r\n[LD01]\r\nfile=Doodads\\Rock\r\nminScale=1\r\nmaxScale=1\r\nnumVar=1\r\n",
-    "Units\\DestructableData.slk": slk([["DestructableID", "pathTex", "walkable"], ["LTlt", "PathTextures\\4x4Default.tga", "0"], ["LTl2", "PathTextures\\4x4Default.tga", "0"]]),
-    "Units\\DestructableSkin.txt": "[LTlt]\r\nfile=Doodads\\Tree\r\nminScale=0.8\r\nmaxScale=1.2\r\nnumVar=1\r\n[LTl2]\r\nfile=Doodads\\Tree2\r\nminScale=0.8\r\nmaxScale=1.2\r\nnumVar=1\r\n",
-    "Units\\UnitData.slk": "ID;P\nE",
-    "Units\\UnitBalance.slk": "ID;P\nE",
-    "Units\\UnitSkin.txt": "",
-    "Units\\ItemSkin.txt": "",
-    "Units\\MiscGame.txt": "",
-    "Units\\MiscData.txt": "",
-    "Units\\AbilityData.slk": slk([["alias", "code"]]),
-  };
-
-  const settings = new Map<string, unknown>([["game.graphicsMode", "sd"]]);
-  const project = opts.project ?? (() => ({ root: "/proj", open: 1 }));
-  // The edit list as mcp-server/edits.ts keeps it (edits.test.ts): one edit at a time, bound to the project opening given.
-  let turn: Promise<unknown> = Promise.resolve();
-  const edits: McpEditsService = {
-    edit(title, change, follow, startedIn) {
-      if (!opts.queued) return direct.edit(title, change, follow);
-      const at = startedIn === undefined ? projectOpening(project()) : startedIn;
-      const bound = () => { if (projectOpening(project()) !== at) throw new Error(`Not changed ("${title}"): another project was opened while it was under way.`); };
-      const run = async () => { bound(); return direct.edit(title, change, follow, bound); };
-      const mine = turn.then(run, run);
-      turn = mine.catch(() => {});
-      return mine;
-    },
-  };
-  const direct = {
-    async edit(_title: string, change: Parameters<McpEditsService["edit"]>[1], follow?: Parameters<McpEditsService["edit"]>[2], bound?: () => void) {
-      const updates = await change(async (p) => { bound?.(); return projectFiles.get(p) ?? null; });
-      if (!updates.length) return false;
-      await opts.beforeWrite?.();
-      bound?.();
-      for (const u of updates) {
-        if (u.text === null) projectFiles.delete(u.path);
-        else projectFiles.set(u.path, u.text);
-      }
-      await follow?.(false);
-      return true;
-    },
-  };
-
-  const w3 = {
-    settings: {
-      get: <T>(k: string, fallback?: T) => (settings.has(k) ? settings.get(k) : fallback) as T,
-      set: () => Promise.resolve(),
-      inspect: () => ({}),
-    },
-    game: {
-      readText: async (p: string) => {
-        if (p in gameFiles) return gameFiles[p];
-        throw new Error(`not found: ${p}`);
-      },
-      readBytes: async (p: string) => {
-        throw new Error(`not found: ${p}`);
-      },
-      read: async (p: string) => {
-        if (p === "PathTextures\\4x4Default.tga") return treeTga();
-        throw new Error(`not found: ${p}`);
-      },
-    },
-    commands: {
-      execute: async (id: string) => {
-        if (id !== "w3.checkpoints.create") throw new Error(`unexpected command: ${id}`);
-        opts.checkpoint?.();
-      },
-    },
-    workspace: {
-      project,
-      files: () => [...projectFiles.keys()].map((path) => ({ path })),
-      readText: async (p: string) => {
-        const text = projectFiles.get(p);
-        if (text === undefined) throw new Error(`/proj/${p}: No such file or directory (os error 2)`);
-        return text;
-      },
-      writeText: async (p: string, text: string) => { projectFiles.set(p, text); },
-      readBytes: async (p: string) => {
-        throw new Error(`unexpected binary read: ${p}`);
-      },
-      open: async () => { switched.push("open"); throw new Error("far enough"); },
-    },
-    editors: {
-      activePath: () => null,
-      openPaths: () => opts.openPaths?.() ?? [],
-      unsavedPaths: () => opts.unsaved?.() ?? [],
-      open: async () => undefined,
-      saveAll: async () => undefined,
-      closeAll: async () => { switched.push("closeAll"); },
-    },
-    window: {
-      confirm: () => opts.confirm?.() ?? Promise.reject(new Error("unexpected question")),
-      withProgress: <T>(_title: string, task: () => Promise<T>) => task(),
-    },
-    services: {
-      get: async <T>(id: string) => {
-        if (id === MCP_EDITS_SERVICE) return edits as unknown as T;
-        throw new Error(`no service: ${id}`);
-      },
-    },
-    backend: {
-      invoke: async (cmd: string, args: Record<string, unknown>) => {
-        if (cmd === "codec_canonicalize") return String(args.text);
-        if (cmd === "fs_exists") return false;
-        if (cmd === "project_create") { switched.push("create"); opts.create?.(); return null; }
-        throw new Error(`unexpected backend invoke: ${cmd}`);
-      },
-    },
-    mcp: {
-      registerTool: (name: string, handler: McpToolHandler) => {
-        tools.set(name, handler);
-        return { dispose() {} };
-      },
-    },
-  } as unknown as W3Api;
-
-  const tools = new Map<string, McpToolHandler>();
-  let liveEditorCalls = 0;
-  let derivedCalls = 0;
-  let rebuildSoonCalls = 0;
-
-  registerMcpTools(w3, {
-    liveEditor: async () => {
-      liveEditorCalls++;
-      if (opts.liveEditor) return await opts.liveEditor() as Awaited<ReturnType<Parameters<typeof registerMcpTools>[1]["liveEditor"]>>;
-      throw new Error("liveEditor should not be called");
-    },
-    terrainDoc: async (use = "edit") => {
-      const doc = await openHeadlessTerrainDoc(w3, {
-        deriveSaved: async () => { derivedCalls++; },
-      });
-      if (use === "edit" && doc.locked) throw new Error(doc.locked);
-      return doc;
-    },
-    ownEditor: () => (opts.ownEditor?.() ?? null) as ReturnType<Parameters<typeof registerMcpTools>[1]["ownEditor"]>,
-    editorOf: () => null,
-    refuseLostView: () => {},
-    rebuildSoon: () => { rebuildSoonCalls++; },
-    rebuilding: {
-      run: (job) => job(),
-      runWithin: async (job) => ({ ran: true, value: await job() }),
-    },
-  });
-
-  const call = async (name: string, args: Record<string, unknown> = {}) => {
-    const fn = tools.get(name);
-    assert.ok(fn, `tool ${name} registered`);
-    return fn(args, { progress: () => {} });
-  };
-
-  return { call, projectFiles, switched, settings, terrain, get liveEditorCalls() { return liveEditorCalls; }, get derivedCalls() { return derivedCalls; }, get rebuildSoonCalls() { return rebuildSoonCalls; } };
-}
+import { parseW3e } from "../../lib/terrain/w3e";
+import { w3eFromText } from "../../lib/terrain/w3etext";
+import { makeFixture } from "./toolfixture";
 
 test("headless terrain document powers non-WebGL MCP tools without calling liveEditor", async () => {
   const f = makeFixture();
@@ -540,4 +321,204 @@ test("fill_forest mix clumps puts the types in groups, the same for a seed, with
   assert.deepEqual(await f.call("fill_forest", { ...args, mix: "clumps", clumpSize: 512 }), clumped);
   await assert.rejects(f.call("fill_forest", { ...args, clumpSize: 512 }), /clumpSize is for/);
   await assert.rejects(f.call("fill_forest", { ...args, mix: "blobs" }), /mix must be/);
+});
+
+type Fixture = ReturnType<typeof makeFixture>;
+/** The fixture's ground as last written. */
+const groundOf = (f: Fixture) => parseW3e(w3eFromText(f.projectFiles.get("map/war3map.w3e.txt")!));
+/** The corner at a world place, and its ground tile. */
+const cornerOf = (f: Fixture, x: number, y: number) => {
+  const t = groundOf(f), c = t.corners[Math.round((y - t.offsetY) / 128) * t.width + Math.round((x - t.offsetX) / 128)];
+  return { ...c, tile: t.groundTiles[c.texture] };
+};
+const boxAt = (x: number, y: number, r = 128) => ({ left: x - r, bottom: y - r, right: x + r, top: y + r });
+
+test("paint_terrain areas: many patches in one edit, each with its own tile, the call's values for what one leaves out", async () => {
+  const f = makeFixture();
+  const done = await f.call("paint_terrain", { tile: "Lgrs", shape: "box", edge: 0, areas: [boxAt(-1024, 0), boxAt(1024, 0), { ...boxAt(1024, 0, 64), tile: "Ldrt" }] }) as { corners: number };
+  assert.equal(cornerOf(f, -1024, 0).tile, "Lgrs");
+  assert.equal(cornerOf(f, 1152, 0).tile, "Lgrs");
+  assert.equal(cornerOf(f, 1024, 0).tile, "Ldrt", "the later entry paints over the earlier one");
+  assert.equal(cornerOf(f, 0, 0).tile, "Ldrt");
+  assert.equal(done.corners, 18);
+  // One area still works as it did, and gives the same ground.
+  const one = makeFixture();
+  await one.call("paint_terrain", { tile: "Lgrs", shape: "box", edge: 0, ...boxAt(-1024, 0) });
+  assert.equal(cornerOf(one, -1024, 0).tile, "Lgrs");
+});
+
+test("areas: a wrong entry is named and nothing is changed", async () => {
+  const f = makeFixture(), before = f.projectFiles.get("map/war3map.w3e.txt");
+  const good = { ...boxAt(0, 0), tile: "Lgrs" };
+  await assert.rejects(f.call("paint_terrain", { areas: [good, { ...good, tile: "Nope" }] }), /^Error: areas\[1\]: "Nope" isn't one of the game's ground tiles/);
+  await assert.rejects(f.call("paint_terrain", { areas: [good, { left: 0 }] }), /areas\[1\]: /);
+  await assert.rejects(f.call("paint_terrain", { areas: [good, { ...good, level: 3 }] }), /areas\[1\] doesn't take level\. It takes: .*tile/);
+  await assert.rejects(f.call("paint_terrain", { areas: [good], ...boxAt(0, 0) }), /Give areas, or one area \(left, bottom, right, top\), not both/);
+  await assert.rejects(f.call("paint_terrain", { areas: [] }), /areas must list 1 to 1000 areas/);
+  await assert.rejects(f.call("set_cliff_level", { areas: [{ ...boxAt(0, 0), level: 3, by: 1 }] }), /areas\[0\]: Give level, or by/);
+  await assert.rejects(f.call("set_water", { areas: [{ ...boxAt(0, 0) }] }), /areas\[0\]: /);
+  // One that only fails while the ground is changed: the entry before it isn't kept.
+  await assert.rejects(f.call("set_cliff_level", { shape: "box", areas: [{ ...boxAt(0, 0), level: 3 }, { left: 90000, bottom: 90000, right: 90128, top: 90128, level: 3 }] }), /areas\[1\]: /);
+  assert.equal(f.projectFiles.get("map/war3map.w3e.txt"), before);
+  assert.equal(cornerOf(f, 0, 0).layer, 2);
+});
+
+test("set_cliff_level and set_water areas, with mirror: every entry and its twin", async () => {
+  const f = makeFixture();
+  await f.call("set_cliff_level", { mirror: true, shape: "box", areas: [{ ...boxAt(1024, 1024), level: 3 }, { ...boxAt(1024, -1024), level: 1 }] });
+  assert.deepEqual([[1024, 1024], [-1024, -1024], [1024, -1024], [-1024, 1024], [0, 0]].map(([x, y]) => cornerOf(f, x, y).layer), [3, 3, 1, 1, 2]);
+  const g = makeFixture();
+  const done = await g.call("set_water", { mode: "ford", mirror: true, areas: [boxAt(1024, 0, 384), { points: [[0, -1024], [0, -512]], width: 384 }] }) as { surface: unknown };
+  for (const [x, y] of [[1024, 0], [-1024, 0], [0, -768], [0, 768]]) assert.equal(cornerOf(g, x, y).hasWater, true, `${x}, ${y}`);
+  assert.equal(cornerOf(g, 0, 0).hasWater, false);
+  assert.ok(typeof done.surface === "number" || Array.isArray(done.surface), JSON.stringify(done));
+});
+
+test("areas with mirrorCentre playable turn round the playable middle", async () => {
+  // Playable 24 x 24 of 32 x 32 tiles, off the map's middle: 2 tiles free on the left and below, 6 on the right and above.
+  const w3i = JSON.stringify({ editorVersion: 6090, tileset: "L", playableWidth: 24, playableHeight: 24, cameraBounds: [0, 0, 0, 0, 0, 0, 0, 0], cameraComplements: [2, 6, 2, 6] });
+  const f = makeFixture(w3i);
+  await f.call("paint_terrain", { tile: "Lgrs", shape: "box", edge: 0, mirror: true, mirrorCentre: "playable", areas: [boxAt(0, 0, 64)] });
+  // The playable middle is 2 tiles left of and below the map's.
+  assert.equal(cornerOf(f, 0, 0).tile, "Lgrs");
+  assert.equal(cornerOf(f, -512, -512).tile, "Lgrs");
+});
+
+test("set_ground_grid: tiles and cliff levels from rows, north first, with the twin", async () => {
+  const f = makeFixture();
+  const done = await f.call("set_ground_grid", { rows: ["g. ", "xg"], legend: { g: "Lgrs", x: "Ldrt" }, left: 512, top: 1024 }) as { places: number; corners: number };
+  assert.equal(done.places, 3);
+  assert.equal(done.corners, 2, "dirt on dirt changes nothing");
+  assert.deepEqual([[512, 1024], [640, 1024], [512, 896], [640, 896]].map(([x, y]) => cornerOf(f, x, y).tile), ["Lgrs", "Ldrt", "Ldrt", "Lgrs"]);
+  // A coarse plan of levels, mirrored: 2 x 2 corners a character.
+  const g = makeFixture();
+  await g.call("set_ground_grid", { rows: ["33", "31"], legend: { 3: 3, 1: 1 }, left: 512, top: 1024, cellSize: 256, mirror: true });
+  for (const [x, y, level] of [[512, 1024, 3], [896, 896, 3], [640, 640, 3], [768, 768, 1], [896, 640, 1]]) {
+    assert.equal(cornerOf(g, x, y).layer, level, `${x}, ${y}`);
+    assert.equal(cornerOf(g, -x, -y).layer, level, `twin of ${x}, ${y}`);
+  }
+  assert.equal(cornerOf(g, 0, 0).layer, 2);
+});
+
+test("set_ground_grid says what is wrong with a grid, and changes nothing", async () => {
+  const f = makeFixture(), before = f.projectFiles.get("map/war3map.w3e.txt");
+  const ok = { rows: ["g"], legend: { g: "Lgrs" }, left: 0, top: 0 };
+  const wrong: [Record<string, unknown>, RegExp][] = [
+    [{ rows: ["gq"] }, /rows\[0\] has "q" \(character 2\), which legend doesn't name/], [{ rows: [] }, /rows must be/], [{ rows: ["..."] }, /names no ground/],
+    [{ left: 5 }, /multiples of 128/], [{ cellSize: 100 }, /cellSize/], [{ legend: { gg: "Lgrs" } }, /one character/], [{ legend: { g: 16 } }, /cliff level from 0 to 15/],
+    [{ legend: { g: "Nope" } }, /Nope/], [{ left: 90112 }, /no ground in the map/], [{ cliffTile: "Lgrs" }, /goes with cliff levels/],
+  ];
+  for (const [args, says] of wrong) await assert.rejects(f.call("set_ground_grid", { ...ok, ...args }), says, JSON.stringify(args));
+  assert.equal(f.projectFiles.get("map/war3map.w3e.txt"), before);
+});
+
+test("set_water tells the surface, and warns where the bank lies below it", async () => {
+  const f = makeFixture();
+  // A flat map at 0 with water spread at 23, the feedback's case: the dry ground beside it is lower.
+  await f.call("sculpt_terrain", { mode: "lower", amount: 80, ...boxAt(0, 0, 384) });
+  const low = await f.call("set_water", { mode: "spread", shape: "box", surface: 23, ...boxAt(0, 0, 256) }) as { surface: number; lowBank?: { corners: number; mostBelow: number; at: number[][]; note: string } };
+  assert.equal(low.surface, 23);
+  assert.ok(low.lowBank && low.lowBank.corners > 0, JSON.stringify(low));
+  assert.match(low.lowBank.note, /Raise the bank above the surface/);
+  // The same with the bank raised first: nothing to warn of.
+  const g = makeFixture();
+  await g.call("sculpt_terrain", { mode: "flatten", hardEdge: true, amount: 60, shape: "box", ...boxAt(0, 0, 896) });
+  await g.call("sculpt_terrain", { mode: "flatten", hardEdge: true, amount: -60, shape: "box", ...boxAt(0, 0, 256) });
+  const good = await g.call("set_water", { mode: "spread", shape: "box", surface: 23, ...boxAt(0, 0, 640) }) as { surface: number; lowBank?: unknown };
+  assert.equal(good.surface, 23);
+  assert.equal(good.lowBank, undefined, JSON.stringify(good));
+});
+
+test("sculpt_terrain noise symmetric: a place and its twin get the same height; without it they differ", async () => {
+  const heights = async (args: Record<string, unknown>) => {
+    const f = makeFixture();
+    await f.call("sculpt_terrain", { mode: "noise", seed: 7, amount: 60, ...args });
+    const t = groundOf(f), n = t.corners.length;
+    return { off: t.corners.reduce((most, c, i) => Math.max(most, Math.abs(c.height - t.corners[n - 1 - i].height)), 0), moved: t.corners.filter((c) => c.height !== 0).length };
+  };
+  const whole = await heights({ symmetric: true });
+  assert.ok(whole.moved > 100);
+  assert.ok(whole.off < 0.3, `${whole.off}`);
+  // An area: its twin place gets the same without mirror being given.
+  const part = await heights({ symmetric: true, ...boxAt(1024, 512, 640) });
+  assert.ok(part.moved > 40);
+  assert.ok(part.off < 0.3, `${part.off}`);
+  // Control: without it the halves differ.
+  assert.ok((await heights({})).off > 5);
+  await assert.rejects(makeFixture().call("sculpt_terrain", { mode: "raise", symmetric: true }), /symmetric is for roughen and noise/);
+});
+
+test("terrain_info heights: one line of text per row, or a summary", async () => {
+  const f = makeFixture();
+  await f.call("set_cliff_level", { shape: "box", level: 3, ...boxAt(1024, 1024) });
+  const rows = await f.call("terrain_info", { heights: true, ...boxAt(1024, 1024, 256) }) as { heights: { rows: string[] } };
+  assert.equal(rows.heights.rows.length, 5);
+  assert.match(rows.heights.rows[2], /^0 128 128 128 0$/);
+  const sum = await f.call("terrain_info", { heights: "summary" }) as { heights: { all: { lowest: number; highest: number }; byCliffLevel: { level: number; corners: number; median: number }[] } };
+  assert.deepEqual([sum.heights.all.lowest, sum.heights.all.highest], [0, 128]);
+  assert.deepEqual(sum.heights.byCliffLevel.map((l) => [l.level, l.median]), [[2, 0], [3, 128]]);
+  assert.equal(sum.heights.byCliffLevel[1].corners, 9);
+  await assert.rejects(f.call("terrain_info", { heights: "short" }), /heights must be/);
+});
+
+test("place_objects gives the list numbers of what it skipped, and names what a footprint reaches", async () => {
+  const f = makeFixture();
+  await f.call("place_objects", { objects: [{ id: "LTlt", x: 512, y: 512 }] });
+  // 64 beside the tree: the place itself is free, the footprint reaches the tree.
+  const done = await f.call("place_objects", { objects: [{ id: "LTlt", x: -512, y: 0 }, { id: "LTl2", x: 576, y: 512 }, { id: "LTl2", x: 448, y: 512 }] }) as { placed: number; skippedByReason: { reason: string; count: number; indexes: string }[] };
+  assert.equal(done.placed, 1);
+  const all = done.skippedByReason.map((s) => s.indexes).join(", ");
+  assert.deepEqual(all.split(/, ?/).map(Number).sort(), [1, 2], JSON.stringify(done));
+  assert.match(done.skippedByReason[0].reason, /LTlt/);
+});
+
+test("check_melee narrowPaths lists narrow walkable places, only when asked", async () => {
+  const f = makeFixture();
+  // Two walls of trees, 192 units apart: room for a small unit only.
+  const objects = Array.from({ length: 12 }, (_, i) => [0, 320].map((x) => ({ id: "LTlt", x, y: i * 128 - 704 }))).flat();
+  await f.call("place_objects", { kind: "doodads", objects, overlap: "allow" });
+  const listed = await f.call("check_melee", { narrowPaths: true }) as { narrowPaths: string[] };
+  assert.ok(listed.narrowPaths.length > 0);
+  const [, x, y] = /^(-?\d+), (-?\d+) \(\d+ cells\)$/.exec(listed.narrowPaths[0])!.map(Number);
+  assert.ok(x >= 64 && x <= 256 && y >= -768 && y <= 768, listed.narrowPaths[0]);
+  assert.ok(!("narrowPaths" in (await f.call("check_melee", {}) as object)));
+  await assert.rejects(f.call("check_melee", { narrowPaths: "yes" }), /narrowPaths must be true or false/);
+});
+
+test("place_objects names the types it placed that have no model, and places them all the same", async () => {
+  const asked: unknown[] = [];
+  const f = makeFixture(undefined, { problems: { invisibleModels: async (key, list) => {
+    asked.push([key, list.map((o) => [o.id, o.position[0], o.position[1]])]);
+    return list.some((o) => o.id === "LD00") ? ["Test (LD00): no model in Classic graphics"] : [];
+  } } });
+  const objects = [{ id: "LD00", x: 512, y: 256 }, { id: "LTlt", x: 0, y: 512 }, { id: "LTlt", x: 0, y: 512 }];
+  const dry = await f.call("place_objects", { kind: "doodads", objects, mirror: true, dryRun: true }) as { invisibleModels?: string[] };
+  const done = await f.call("place_objects", { kind: "doodads", objects, mirror: true }) as { placed: number; invisibleModels?: string[] };
+  assert.equal(done.placed, 4);
+  assert.deepEqual([dry.invisibleModels, done.invisibleModels], [["Test (LD00): no model in Classic graphics"], ["Test (LD00): no model in Classic graphics"]]);
+  // Asked only about what stands there now: each with its twin, without the one that was skipped.
+  const stood = ["doodads", [["LD00", 512, 256], ["LD00", -512, -256], ["LTlt", 0, 512], ["LTlt", 0, -512]]];
+  assert.deepEqual(asked, [stood, stood]);
+  assert.ok(!("invisibleModels" in (await f.call("place_objects", { kind: "doodads", objects: [{ id: "LTlt", x: 1024, y: 0 }] }) as object)));
+  // A check that fails takes nothing from the placing.
+  const broken = makeFixture(undefined, { problems: { invisibleModels: async () => { throw new Error("no game files"); } } });
+  const still = await broken.call("place_objects", { kind: "doodads", objects: [objects[0]] }) as { placed: number };
+  assert.equal(still.placed, 1);
+  assert.ok(!("invisibleModels" in still));
+});
+
+test("place_objects mirror: on a symmetric map a twin is never the only one without room, wherever the object is asked for", async () => {
+  const f = makeFixture();
+  const trees = Array.from({ length: 16 }, (_, i) => [{ id: "LTlt", x: i * 128 - 960, y: 640 }, { id: "LTlt", x: 960 - i * 128, y: -640 }]).flat();
+  assert.equal((await f.call("place_objects", { kind: "doodads", objects: trees }) as { placed: number }).placed, trees.length);
+  // Steps of 32: half of them lie half way between two places of the 64 grid.
+  const reasons: string[] = [];
+  let fit = 0;
+  for (let x = -96; x <= 96; x += 32) for (let y = 448; y <= 832; y += 32) {
+    const r = await f.call("place_objects", { kind: "doodads", objects: [{ id: "LD01", x, y, facing: 0 }], mirror: true, dryRun: true }) as { wouldPlace: number; skippedByReason: { reason: string }[] };
+    fit += r.wouldPlace / 2;
+    reasons.push(...r.skippedByReason.map((s) => s.reason));
+  }
+  assert.ok(fit > 0 && reasons.length > 0, `${fit} fit, ${reasons.length} skipped`);
+  assert.deepEqual(reasons.filter((r) => r.startsWith("its twin")), []);
 });

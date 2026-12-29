@@ -32,10 +32,16 @@ $NodeMajor = 26             # the current LTS (Vite 8 needs 20.19+ or 22.12+; CI
 $ActionlintVersion = "1.7.7"
 
 $script:missing = @()
+$script:failed = @()
 function Ok($what) { Write-Host "  " -NoNewline; Write-Host "ok      " -ForegroundColor Green -NoNewline; Write-Host " $what" }
 function Miss($what) { Write-Host "  " -NoNewline; Write-Host "missing " -ForegroundColor Yellow -NoNewline; Write-Host " $what"; $script:missing += $what }
+function Failed($what) { Write-Host "  " -NoNewline; Write-Host "failed  " -ForegroundColor Red -NoNewline; Write-Host " $what"; $script:failed += $what }
 function Step($what) { Write-Host ""; Write-Host $what -ForegroundColor White }
 function Have($cmd) { [bool](Get-Command $cmd -ErrorAction SilentlyContinue) }
+
+# What a program prints, without its stderr. Windows PowerShell makes an error of every stderr line that is redirected
+# (also to $null), and with "Stop" the first one ends the script: rustup writes its progress there.
+function Quiet([scriptblock]$run) { $ErrorActionPreference = "Continue"; & $run 2>$null }
 
 # PATH as the registry has it now, so programs winget just installed are found without a new terminal.
 function Update-Path {
@@ -55,14 +61,15 @@ function Winget-Install($id, $extra = @()) {
 # Rust's Windows target links with Microsoft's linker; Tauri's crates compile C code with cl.exe.
 Step "MSVC C++ build tools"
 $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
-$vc = $null
-if (Test-Path $vswhere) {
-  $vc = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property displayName
+function Vc-Tools {
+  if (Test-Path $vswhere) { & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property displayName }
 }
+$vc = Vc-Tools
 if ($vc) { Ok "$vc (VC tools)" } else {
   Miss "MSVC build tools"
   if (-not $CheckOnly) {
     Winget-Install "Microsoft.VisualStudio.2022.BuildTools" @("--override", "--quiet --wait --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended")
+    if (-not (Vc-Tools)) { Failed "MSVC build tools" }
   }
 }
 
@@ -83,18 +90,23 @@ Step "Rust (version pinned in rust-toolchain.toml)"
 if (-not (Have rustup)) { Update-Path }
 if (Have rustup) { Ok "rustup" } else {
   Miss "rustup"
-  if (-not $CheckOnly) { Winget-Install "Rustlang.Rustup" }
+  if (-not $CheckOnly) { Winget-Install "Rustlang.Rustup"; if (-not (Have rustup)) { Failed "rustup" } }
 }
-if (Have rustup) {
-  Push-Location $Repo
-  try {
-    & rustup show active-toolchain *> $null
-    if ($LASTEXITCODE -ne 0) {
-      if ($CheckOnly) { Miss "the pinned Rust toolchain" } else { & rustup toolchain install }
-    }
-    $rv = & rustc --version 2>$null
-    if ($rv) { Write-Host "  $rv" }
-  } finally { Pop-Location }
+$Rust = (Select-String -Path (Join-Path $Repo "rust-toolchain.toml") -Pattern '^channel = "(.+)"').Matches[0].Groups[1].Value
+# Asked of the list, from outside the checkout: in it, most rustup commands (and rustc) download a pinned toolchain that
+# is missing, which --check must not do.
+function Has-Toolchain {
+  if (-not (Have rustup)) { return $false }
+  Push-Location ([IO.Path]::GetTempPath())
+  try { [bool]((Quiet { & rustup toolchain list }) -match "^$([regex]::Escape($Rust))(-|\s|$)") } finally { Pop-Location }
+}
+if (Has-Toolchain) { Ok "Rust $Rust" } else {
+  Miss "Rust $Rust"
+  if (-not $CheckOnly -and (Have rustup)) {
+    Push-Location $Repo
+    try { & rustup toolchain install } finally { Pop-Location }
+    if (Has-Toolchain) { Ok "Rust $Rust" } else { Failed "Rust $Rust" }
+  }
 }
 
 # --- Node -------------------------------------------------------------------------------------
@@ -103,7 +115,7 @@ function Node-Major { try { [int]((& node -v) -replace "^v(\d+).*", '$1') } catc
 if ((Node-Major) -ge $NodeMajor) { Ok "node $(& node -v)" } else {
   $have = if (Have node) { & node -v } else { "none" }
   Miss "node $NodeMajor (have: $have)"
-  if (-not $CheckOnly) { Winget-Install "OpenJS.NodeJS.LTS" }
+  if (-not $CheckOnly) { Winget-Install "OpenJS.NodeJS.LTS"; if ((Node-Major) -lt $NodeMajor) { Failed "node $NodeMajor" } }
 }
 
 # --- compiler cache (sccache) -----------------------------------------------------------------
@@ -118,6 +130,7 @@ if (Test-Path $Sccache) { Ok "sccache" } else {
     # From outside the checkout: its .cargo/config.toml may name a wrapper that isn't on this machine yet.
     Push-Location ([IO.Path]::GetTempPath())
     try { & cargo install sccache --locked --root (Join-Path $Repo "target\tools") } finally { Pop-Location }
+    if (-not (Test-Path $Sccache)) { Write-Host "  couldn't build sccache; skipped (optional: builds are only slower without it)" }
   }
 }
 $CargoConfig = Join-Path $Repo ".cargo\config.toml"
@@ -183,9 +196,9 @@ Step "coverage and mutation tools (optional: --with-coverage-tools)"
 function Cov-Missing($what) {
   if ($WithCoverage) { Miss $what } else { Write-Host "  not installed  $what (optional)" -ForegroundColor Yellow }
 }
-if ((Have rustup) -and ((& rustup component list --installed 2>$null) -match "^llvm-tools")) { Ok "llvm-tools (rustup component)" } else {
+if ((Has-Toolchain) -and ((Quiet { & rustup component list --installed --toolchain $Rust }) -match "^llvm-tools")) { Ok "llvm-tools (rustup component)" } else {
   Cov-Missing "llvm-tools (rustup component)"
-  if ($WithCoverage -and -not $CheckOnly -and (Have rustup)) { & rustup component add llvm-tools-preview }
+  if ($WithCoverage -and -not $CheckOnly -and (Has-Toolchain)) { & rustup component add llvm-tools-preview --toolchain $Rust }
 }
 foreach ($tool in "cargo-llvm-cov", "cargo-mutants") {
   if ((Have $tool) -or (Test-Path (Join-Path $env:USERPROFILE ".cargo\bin\$tool.exe"))) { Ok $tool } else {
@@ -205,6 +218,7 @@ if ($esbuildWin) { Ok "app/node_modules" } else {
   if (Test-Path (Join-Path $Repo "app\node_modules")) { Miss "app/node_modules (has no Windows builds: copied from Linux?)" } else { Miss "app/node_modules" }
   if (-not $CheckOnly -and (Node-Major) -ge $NodeMajor) {
     Push-Location (Join-Path $Repo "app"); try { & npm ci } finally { Pop-Location }
+    if ($LASTEXITCODE -ne 0) { Failed "npm ci in app/" }
   }
 }
 
@@ -310,6 +324,10 @@ Step "Summary"
 if ($CheckOnly) {
   if ($script:missing.Count) { Write-Host "  missing: $($script:missing -join ', ')"; Write-Host "  run without --check to install"; exit 1 }
   Write-Host "  everything is there"
+} elseif ($script:failed.Count) {
+  Write-Host "  not installed: $($script:failed -join ', ')"
+  Write-Host "  what went wrong is said above; run this again to try once more (in a new terminal if programs were installed)"
+  exit 1
 } else {
   Write-Host "  done. Open a new terminal so newly installed programs are on PATH,"
   Write-Host "  then check with: scripts\setup-windows.bat --check"

@@ -16,6 +16,7 @@ import { deleteQuestion, wouldDelete } from "../../lib/syncdeletes";
 import { syncReplaces, unsavedQuestion } from "./syncunsaved";
 import { requireProject } from "../../lib/formats/mapdoc";
 import { prepareFolder } from "./openfolder";
+import { packMap } from "./packtool";
 import { isFilesProject, noMapSentence } from "../../lib/projectkind";
 
 interface UnpackReport {
@@ -509,6 +510,13 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
   );
 
   ctx.subscriptions.push(
+    w3.mcp.registerTool("pack_map", (args) => packMap({
+      root: () => mapRoot("pack"),
+      unsaved: () => w3.editors.unsavedPaths(),
+      prepare: () => prepare(false),
+      runChecked: async () => (await w3.services.get<ProblemsService>(PROBLEMS_SERVICE)).runChecked(),
+      pack: () => pack(null, false, true),
+    }, args)),
     // `file`: the map to sync from (else asked for). `opts.replace`: the user agreed already that the project's map
     // files are replaced (restoring a checkpoint), so files the map doesn't have are removed without asking.
     w3.commands.register("w3.project.syncFromMap", async (file?: string, opts?: { replace?: boolean }) => {

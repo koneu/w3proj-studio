@@ -1,7 +1,7 @@
 // What the MCP tools work out for placing things and looking at a map. No editor state in here:
 // a tool passes what it read, and `random` so that tests can repeat a result.
 
-import { checkMirror, mirroredChange, mirrorSums } from "../../lib/terrain/mirrorcentre";
+import { checkMirror, mirroredChange, mirrorOn, mirrorSums } from "../../lib/terrain/mirrorcentre";
 import { NO_BUILD, NO_WALK, NO_WATER } from "../../lib/terrain/pathing";
 import { addNoise, erode } from "../../lib/terrain/heightmap";
 import { distanceToLine, inArea, type Area } from "../../lib/terrain/area";
@@ -213,9 +213,14 @@ export function setCliffs(t: Terrain, area: Area, shape: Shape, target: { level?
   if (!inside.length) throw new Error("That area has no ground in the map.");
   const level = target.level ?? t.corners[middleOf(inside).i].layer + (target.by ?? 0);
   if (level < 0 || level > 15) throw new Error(`Cliff levels go from 0 to 15, and this would be ${level}.`);
+  return toLevels(t, inside, () => level, kinds, cliffTile, own);
+}
+
+/** setCliffs' change: each corner of `inside` to its own level. */
+function toLevels(t: Terrain, inside: readonly { i: number }[], levelOf: (i: number) => number, kinds: readonly CliffKind[], cliffTile?: string, own?: readonly string[]) {
   const changed: number[] = [];
   for (const { i } of inside) {
-    const c = t.corners[i];
+    const c = t.corners[i], level = levelOf(i);
     if (c.layer === level) continue;
     setLayer(c, level);
     dropRamp(t, i, changed);
@@ -227,6 +232,69 @@ export function setCliffs(t: Terrain, area: Area, shape: Shape, target: { level?
   // Ground raised over its water dries, as with the cliff brushes (dryAboveWater).
   for (const i of changed) dryIfAbove(t, i, () => {});
   return all;
+}
+
+/** What a character of set_ground_grid stands for: a ground tile, or a cliff level. */
+export type GridValue = string | number;
+/** The most characters a grid may have, along either side. */
+const MAX_GRID = 512;
+
+/** set_ground_grid's rows as places (world units, on the corners) with what each gets. Row 0 is the north and character 0
+ *  the west, as terrain_info's map and heights are; the first character's north-west corner is at `left`, `top`, and
+ *  each covers `cellSize` east and south. A space, and a dot the legend doesn't name, leave the ground as it is. */
+export function gridPlaces(args: { rows?: unknown; legend?: unknown; left?: unknown; top?: unknown; cellSize?: unknown }): { points: [number, number][]; values: GridValue[] } {
+  const { rows, legend, left, top } = args, size = args.cellSize ?? TILE;
+  if (!Array.isArray(rows) || !rows.length || rows.length > MAX_GRID || !rows.every((r) => typeof r === "string" && r.length <= MAX_GRID)) throw new Error(`rows must be 1 to ${MAX_GRID} strings of up to ${MAX_GRID} characters, from the north.`);
+  if (typeof left !== "number" || typeof top !== "number" || left % TILE || top % TILE) throw new Error(`left and top must be multiples of ${TILE}: the corner the first character starts at (north-west).`);
+  if (typeof size !== "number" || !(size >= TILE && size <= 4096) || size % TILE) throw new Error(`cellSize must be a multiple of ${TILE}, up to 4096.`);
+  if (!legend || typeof legend !== "object" || Array.isArray(legend) || !Object.keys(legend).length) throw new Error('legend must say what each character is, like { "g": "Lgrs", "3": 3 }.');
+  const means = new Map(Object.entries(legend as Record<string, unknown>));
+  for (const [k, v] of means) {
+    if ([...k].length !== 1 || k.length !== 1) throw new Error(`legend: "${k}" must be one character.`);
+    if (!(typeof v === "string" && v.length === 4) && !(Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 15)) throw new Error(`legend "${k}" must be a ground tile of four characters, like "Lgrs", or a cliff level from 0 to 15.`);
+  }
+  const points: [number, number][] = [], values: GridValue[] = [], per = size / TILE;
+  for (const [r, row] of (rows as string[]).entries()) {
+    for (let c = 0; c < row.length; c++) {
+      const v = means.get(row[c]) as GridValue | undefined;
+      if (v === undefined) {
+        if (row[c] === " " || row[c] === ".") continue;
+        throw new Error(`rows[${r}] has "${row[c]}" (character ${c + 1}), which legend doesn't name.`);
+      }
+      for (let b = 0; b < per; b++) for (let a = 0; a < per; a++) {
+        points.push([left + (c * per + a) * TILE, top - (r * per + b) * TILE]);
+        values.push(v);
+      }
+      refuseTooMany(points.length);
+    }
+  }
+  if (!points.length) throw new Error("rows names no ground to change.");
+  return { points, values };
+}
+
+/** set_ground_grid: each place (gridPlaces) gets its tile or cliff level, levels first. Places off the map and on its
+ *  unplayable boundary are left out. The changed corners. */
+export function setGroundGrid(t: Terrain, points: readonly (readonly [number, number])[], values: readonly GridValue[], kinds: readonly CliffKind[], random: () => number, cliffTile?: string, own?: readonly string[]) {
+  const levels = new Map<number, number>(), tiles = new Map<number, string>();
+  points.forEach(([x, y], k) => {
+    const cx = Math.round((x - t.offsetX) / TILE), cy = Math.round((y - t.offsetY) / TILE), i = cy * t.width + cx, v = values[k];
+    if (cx < 0 || cy < 0 || cx >= t.width || cy >= t.height || t.corners[i].boundary) return;
+    if (typeof v === "number") levels.set(i, v); else tiles.set(i, v);
+  });
+  if (!levels.size && !tiles.size) throw new Error("That grid has no ground in the map.");
+  const all = new Set<number>(levels.size ? toLevels(t, [...levels.keys()].map((i) => ({ i })), (i) => levels.get(i)!, kinds, cliffTile, own) : []);
+  const slots = new Map<string, number>(), painted: number[] = [];
+  for (const [i, tile] of tiles) {
+    let slot = slots.get(tile);
+    if (slot === undefined) slots.set(tile, slot = groundSlot(t, tile, kinds, own));
+    const c = t.corners[i];
+    if (c.texture === slot) continue;
+    c.texture = slot;
+    c.variation = randomVariation(random);
+    painted.push(i);
+  }
+  if (painted.length) for (const i of withCliffTypes(t, painted, kinds)) all.add(i);
+  return [...all];
 }
 
 /** Gives the cliffs of an area the look of a ground tile's cliff, adding that tile to the map's list
@@ -402,6 +470,44 @@ export function setWater(t: Terrain, place: Area | { points: readonly [number, n
   return [...log.corners];
 }
 
+/** What terrain_screenshot says of textures its view couldn't read (OpenedEditor.missingTextures): those placed objects
+ *  use, up to ten, with the objects' types, so nobody has to find out by trial which of them looks wrong. "" for none. */
+export function missingTextureNote(missing: readonly { texture: string; error: string; ids: string[] }[]): string {
+  const used = missing.filter((m) => m.ids.length);
+  if (!used.length) return "";
+  const each = used.slice(0, 10).map((m) => `${m.texture} (used by ${m.ids.slice(0, 10).join(", ")}${m.ids.length > 10 ? ` and ${m.ids.length - 10} more` : ""}): ${m.error.slice(0, 160)}`);
+  return `These textures couldn't be read, so the objects using them look wrong in the picture:\n${each.join("\n")}${used.length > 10 ? `\nand ${used.length - 10} more` : ""}`;
+}
+
+/** What set_water tells of the water at the corners it changed: the surface's world height (each, where they differ), and
+ *  `lowBank`, the dry corners beside it whose ground lies below that surface: the water can't meet the ground there, so it
+ *  ends in the square steps of the tiles. */
+export function shoreReport(t: Terrain, changed: readonly number[]) {
+  const surfaces = new Set<number>(), low = new Map<number, number>();
+  for (const i of changed) {
+    const c = t.corners[i];
+    if (!c.hasWater || c.water <= c.height) continue;
+    surfaces.add(Math.round(c.water));
+    const x = i % t.width, y = Math.floor(i / t.width);
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      if (x + dx < 0 || y + dy < 0 || x + dx >= t.width || y + dy >= t.height) continue;
+      const k = (y + dy) * t.width + x + dx, o = t.corners[k];
+      // On another cliff level a cliff is the edge.
+      if (!o.hasWater && !o.boundary && o.layer === c.layer && o.height < c.water) low.set(k, Math.max(low.get(k) ?? 0, c.water - o.height));
+    }
+  }
+  if (!surfaces.size) return {};
+  const heights = [...surfaces].sort((a, b) => a - b), deepest = [...low].sort((a, b) => b[1] - a[1]);
+  return {
+    surface: heights.length === 1 ? heights[0] : heights.slice(0, 20),
+    ...(low.size ? { lowBank: {
+      corners: low.size, mostBelow: Math.round(deepest[0][1]),
+      at: deepest.slice(0, 5).map(([k]) => [t.offsetX + (k % t.width) * TILE, t.offsetY + Math.floor(k / t.width) * TILE] as [number, number]),
+      note: "The dry ground beside the water lies below its surface there, so the water ends in square steps. Raise the bank above the surface (sculpt_terrain raise, or flatten with an amount), or carry the water on with set_water spread.",
+    } } : {}),
+  };
+}
+
 /** The cliff type number set_water's shallow and deep water give their cliffs: the one the World Editor's water brush
  *  takes with its palette left as it opens (weDefaultCliffType), the tileset's default appended to the map's cliff list
  *  first when the list lacks it and has room (defaultCliffToAdd). we-compare set-water-brush (flat.w3x, cliff list CLdi
@@ -426,18 +532,28 @@ export const boundaryRefuses = (t: Terrain, kind: string, id: string, x: number,
 /** Why something can't stand at a place, as far as can be told from what's known there. `what` is the object that was
  *  refused, when known: painted Boundary refuses some kinds only (boundaryRefuses), before anything else is asked. */
 export function whyNoRoom(t: Terrain, p: Pathing, standing: { id: string; position: readonly number[] } | null, x: number, y: number,
-  what?: { kind: string; id: string }) {
+  what?: { kind: string; id: string }, blockedBy?: { at: readonly [number, number]; object?: { id: string; position: readonly number[] } } | null) {
   if (what && boundaryRefuses(t, what.kind, what.id, x, y)) return "it's on the map's boundary: a corner of this tile is painted Boundary, and units and items can't stand there";
   if (standing) return `${standing.id} stands there, at ${Math.round(standing.position[0])}, ${Math.round(standing.position[1])}`;
-  const tx = Math.floor((x - t.offsetX) / TILE), ty = Math.floor((y - t.offsetY) / TILE);
   const at = (cx: number, cy: number) => (cx >= 0 && cy >= 0 && cx < t.width && cy < t.height ? t.corners[cy * t.width + cx] : undefined);
-  const q = [at(tx, ty), at(tx + 1, ty), at(tx, ty + 1), at(tx + 1, ty + 1)].filter((c): c is NonNullable<typeof c> => !!c);
-  if (new Set(q.map((c) => c.layer)).size > 1) return "a cliff runs through there";
-  if (q.some((c) => c.hasWater && c.water > c.height)) return "there's water there (ignoreRoom places it anyway)";
+  const tileAt = (wx: number, wy: number) => {
+    const tx = Math.floor((wx - t.offsetX) / TILE), ty = Math.floor((wy - t.offsetY) / TILE);
+    return [at(tx, ty), at(tx + 1, ty), at(tx, ty + 1), at(tx + 1, ty + 1)].filter((c): c is NonNullable<typeof c> => !!c);
+  };
+  const cliff = (corners: ReturnType<typeof tileAt>) => new Set(corners.map((c) => c.layer)).size > 1, wet = (corners: ReturnType<typeof tileAt>) => corners.some((c) => c.hasWater && c.water > c.height);
+  const q = tileAt(x, y);
+  if (cliff(q)) return "a cliff runs through there";
+  if (wet(q)) return "there's water there (ignoreRoom places it anyway)";
   const cell = p.cells[Math.floor((y - t.offsetY) / 32) * p.width + Math.floor((x - t.offsetX) / 32)] ?? 0;
   if (cell & NO_WALK) return "the ground there can't be walked or built on, so it's the tile, or an object's pathing";
   if (cell & NO_BUILD) return "the ground there can't be built on, so it's the tile, or water close by";
-  return "the spot itself is free, but this object's footprint reaches something beside it";
+  if (!blockedBy) return "the spot itself is free, but this object's footprint reaches something beside it";
+  // What the footprint reaches, looked at as the spot itself was: an object, else the ground there.
+  const [bx, by] = blockedBy.at, near = tileAt(bx, by), place = ` at ${Math.round(bx)}, ${Math.round(by)}`;
+  const ground = ((p.cells[Math.floor((by - t.offsetY) / 32) * p.width + Math.floor((bx - t.offsetX) / 32)] ?? NO_WALK) & NO_WALK) !== 0;
+  const reached = blockedBy.object ? `${blockedBy.object.id} at ${Math.round(blockedBy.object.position[0])}, ${Math.round(blockedBy.object.position[1])}`
+    : !ground ? `another object of this call${place}` : cliff(near) ? `a cliff${place}` : wet(near) ? `water${place}` : `ground that can't be walked on${place}`;
+  return `the spot itself is free, but this object's footprint reaches ${reached}`;
 }
 
 /** A place's twin on the other side of the map: turned 180° around the middle. */
@@ -697,11 +813,18 @@ export function sculptCorners(t: Terrain, area: Area | ToolShape, shape: Shape, 
 
 /** sculpt_terrain's noise: smooth noise (lib/terrain/heightmap.ts smoothNoise) of `seed` and `scale` (corners per hill)
  *  added to the shape's ground, up to `amount` world units up or down, fading to nothing at the edge. A height past the
- *  stored word stops at its end, as a brush's. The same seed, scale and shape give the same ground. The changed corners. */
-export function noiseCorners(t: Terrain, area: Area | ToolShape, shape: Shape, amount: number, seed: number, scale: number) {
+ *  stored word stops at its end, as a brush's. The same seed, scale and shape give the same ground. `symmetric` (a tool's
+ *  mirror): a corner and its twin round that middle get the same noise. The changed corners. */
+export function noiseCorners(t: Terrain, area: Area | ToolShape, shape: Shape, amount: number, seed: number, scale: number, symmetric?: unknown) {
   const inside = cornersIn(t, area, shape), fade = new Map(inside.map(({ i, r }) => [i, 0.5 + 0.5 * Math.cos(Math.PI * Math.min(1, r))] as const));
-  return addNoise(t, inside.map(({ i }) => i), seed, scale, amount * 4, (i) => fade.get(i) ?? 0);
+  return addNoise(t, inside.map(({ i }) => i), seed, scale, amount * 4, (i) => fade.get(i) ?? 0, undefined, mirrorOn(symmetric) ? twinCorner(symmetric, t) : undefined);
 }
+
+/** A corner's place (in corners) to that of its twin round `mirror`'s middle. */
+const twinCorner = (mirror: unknown, t: Terrain) => {
+  const [sx, sy] = mirrorSums(mirror, t), across = (sx - 2 * t.offsetX) / TILE, up = (sy - 2 * t.offsetY) / TILE;
+  return (x: number, y: number): [number, number] => [across - x, up - y];
+};
 
 /** sculpt_terrain's erode: thermal erosion (lib/terrain/heightmap.ts erode) over the shape's corners, `passes` times, with
  *  steps over `talus` world units per corner worn down. The total height stays. The changed corners. */
@@ -801,6 +924,30 @@ export function heightGrid(t: Terrain, area: Area) {
     rows.push(row);
   }
   return { left, top, cellSize: size, rows };
+}
+
+/** An area's ground in a few numbers: how its heights are spread, per cliff level and in all. `flat`: the share (percent)
+ *  of corners at their level's plain height. */
+export function heightSummary(t: Terrain, area: Area) {
+  const byLevel = new Map<number, number[]>();
+  t.corners.forEach((c, i) => {
+    if (!inArea(t.offsetX + (i % t.width) * TILE, t.offsetY + Math.floor(i / t.width) * TILE, area)) return;
+    const list = byLevel.get(c.layer) ?? [];
+    list.push(c.height);
+    byLevel.set(c.layer, list);
+  });
+  const spread = (heights: number[], plain: (k: number) => boolean) => {
+    const s = [...heights].sort((a, b) => a - b), part = (k: number) => Math.round(s[Math.round((s.length - 1) * k)]);
+    return { corners: s.length, lowest: part(0), low: part(0.1), median: part(0.5), high: part(0.9), highest: part(1), flat: Math.round((heights.filter((_, k) => plain(k)).length / s.length) * 100) };
+  };
+  const levels = [...byLevel].sort((a, b) => a[0] - b[0]);
+  if (!levels.length) throw new Error("That area is outside the map.");
+  const plainOf = (level: number) => (level - 2) * TILE, all = levels.flatMap(([level, hs]) => hs.map((h) => ({ h, flat: h === plainOf(level) })));
+  return {
+    all: spread(all.map((a) => a.h), (k) => all[k].flat),
+    byCliffLevel: levels.map(([level, hs]) => ({ level, ...spread(hs, (k) => hs[k] === plainOf(level)) })),
+    note: "World heights. low and high: a tenth of the corners lies below, a tenth above. flat: percent of the corners at the cliff level's plain height.",
+  };
 }
 
 /** A colour for every pathing cell (rows from the south): blue low to red high, with a dark line
@@ -994,15 +1141,26 @@ export function viewOfArea(area: Area, ground: number, aspect: number, fov: numb
 
 /** What a placing tool skipped, by reason: one line per reason with how many and the first few places, instead of a
  *  line per spot (a field of 400 rows mostly "no room" otherwise fills the answer). Places inside a reason's text
- *  ("its twin at 120, -340 …") are left out of the key, so they group. */
-export function groupSkipped(skipped: readonly { x: number; y: number; reason: string }[], examples = 3) {
-  const groups = new Map<string, { reason: string; count: number; at: [number, number][] }>();
+ *  ("its twin at 120, -340 …") are left out of the key, so they group. `indexes`: also which of the call's objects they
+ *  were, up to that many per reason (`moreIndexes` counts the rest). */
+export function groupSkipped(skipped: readonly { index?: number; x: number; y: number; reason: string }[], examples = 3, indexes = 0) {
+  const groups = new Map<string, { reason: string; count: number; at: [number, number][]; indexes?: string; moreIndexes?: number }>(), which = new Map<string, number[]>();
   for (const s of skipped) {
     const reason = s.reason.replace(/ at -?\d+(?:\.\d+)?, -?\d+(?:\.\d+)?/g, "");
     const g = groups.get(reason) ?? { reason, count: 0, at: [] };
     g.count++;
     if (g.at.length < examples) g.at.push([Math.round(s.x), Math.round(s.y)]);
     groups.set(reason, g);
+    if (indexes && s.index !== undefined) {
+      const list = which.get(reason) ?? [];
+      list.push(s.index);
+      which.set(reason, list);
+    }
+  }
+  for (const [reason, list] of which) {
+    // One line of text: a list of numbers takes a line each in the answer.
+    groups.get(reason)!.indexes = list.slice(0, indexes).join(", ");
+    if (list.length > indexes) groups.get(reason)!.moreIndexes = list.length - indexes;
   }
   return [...groups.values()].sort((a, b) => b.count - a.count);
 }

@@ -550,6 +550,8 @@ export interface TerrainOccupancy {
   /** Footprint size in pathing cells, or null when the type takes no room. */
   footprint(kind: string, id: string): Promise<{ width: number; height: number } | null>;
   fits(kind: string, id: string, x: number, y: number, angle: number): Promise<boolean>;
+  /** What is in the footprint's way there (Occupancy.blockedBy): the taken place, and the placed object that covers it. Null: nothing. */
+  blockedBy(kind: string, id: string, x: number, y: number, angle: number): Promise<{ at: [number, number]; object?: { id: string; position: readonly number[] } } | null>;
   /** Marks the footprint as taken (for several placements in one go). */
   mark(kind: string, id: string, x: number, y: number, angle: number): Promise<void>;
   /** A copy as it is now: marks on it stay in it (a dry run that must see its own objects). */
@@ -853,6 +855,9 @@ export interface ProblemsService {
     graphicsMode?: GraphicsMode }>;
   /** Why the melee tools (check_melee) must not run by the project's w3proj.toml `[checks] melee`, null when they may. */
   meleeRefusal(): Promise<string | null>;
+  /** What the "Graphics modes" check says of these objects alone (place_objects asks it of what it places): one message
+   *  per type without a model in a graphics mode the map supports. Empty when the project switched that check off. */
+  invisibleModels(key: "units" | "doodads", list: { id: string; variation?: number; position: number[] }[]): Promise<string[]>;
   /** The result of the last run. */
   problems(): Problem[];
 }

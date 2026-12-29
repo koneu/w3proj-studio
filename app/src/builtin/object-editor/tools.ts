@@ -16,7 +16,7 @@ import { modsOf } from "../../lib/objects/refs";
 import { usageSummary, type Usage } from "../../lib/usages";
 import { dummyFieldsFor, type DummyField } from "./dummyunit";
 import { addCustomObject, fieldLevel, fieldValue, NEGATIVE_REALS_SETTING, objectToEdit, rawOnlySkin, removeObject, setObjectField, type EditFile } from "./objectedit";
-import { changedFields, compactLine, gameFields, gameObjectList, mapObjectList, modelPacks, OBJECT_KINDS, objectName, type MapObject, type MapObjects } from "./objectinfo";
+import { changedFields, compactLine, gameFields, gameObjectList, mapObjectList, modelPacks, OBJECT_KINDS, objectName, type CompactEntry, type MapObject, type MapObjects } from "./objectinfo";
 import { campaignObjects, stripColors } from "./service";
 import { isSkinField, listedPath, skinChanged, skinWritable, splitSkin, withLists, withSkin } from "./skin";
 import { mergeSkin } from "./w3o";
@@ -112,7 +112,7 @@ export function registerObjectTools(w3: W3Api, ctx: ExtensionContext, deps: Obje
       const stored = scope === "game" ? modelPacks(await w3.game.list()) : null;
       const game = () => gameObjectList(data, stripColors, wantTileset, typeof category === "string" ? category : undefined, stored ?? undefined, trees === true, creeps === true);
       const theirs = () => (campaign ? mapObjectList(campaignListed(file, campaign), data, campaign.resolve).map((o) => ({ ...o, campaign: true })) : []);
-      const found = capped<{ id: string; name: string; takesRoom?: boolean }>((scope === "game" ? game() : [...mapObjectList(file, data, resolve), ...theirs()]).filter(hit), limit, 200);
+      const found = capped<CompactEntry>((scope === "game" ? game() : [...mapObjectList(file, data, resolve), ...theirs()]).filter(hit), limit, 200);
       return compact === true ? { ...found, items: found.items.map(compactLine) } : found;
     }),
     w3.mcp.registerTool("get_object", async ({ kind, id, gameValues }) => {

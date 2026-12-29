@@ -321,6 +321,10 @@ export async function openHeadlessTerrainDoc(w3: W3Api, opts: HeadlessDocOptions
             const fp = await occ.footprint(id, kind);
             return fp && { width: fp.width, height: fp.height };
           },
+          blockedBy: async (kind, id, x, y, angle) => {
+            const fp = await occ.footprint(id, kind);
+            return fp && occ.blockedBy(fp, x, y, angle, placed);
+          },
           fits: async (kind, id, x, y, angle) => {
             if (boundaryRefuses(terrain, kind, id, x, y)) return false;
             const fp = await occ.footprint(id, kind);

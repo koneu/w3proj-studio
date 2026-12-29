@@ -189,13 +189,16 @@ export function smoothNoise(seed: number, scale: number, x: number, y: number): 
 }
 
 /** Adds smooth noise to the ground words of `ids`: each corner by `amount` words times the noise at its place, times
- *  `weight(i)` (1 where unspecified). The same seed, scale and corners give the same heights. Returns the corners that changed. */
-export function addNoise(t: Terrain, ids: readonly number[], seed: number, scale: number, amount: number, weight: (i: number) => number = () => 1, touch: (i: number) => void = () => {}): number[] {
+ *  `weight(i)` (1 where unspecified). The same seed, scale and corners give the same heights. With `twin` (a corner's place,
+ *  in corners, to its mirrored one's) a place and its twin get the same noise. Returns the corners that changed. */
+export function addNoise(t: Terrain, ids: readonly number[], seed: number, scale: number, amount: number, weight: (i: number) => number = () => 1, touch: (i: number) => void = () => {}, twin?: (x: number, y: number) => [number, number]): number[] {
+  // Both places' noise together: as strong as one's (two that differ add up to the root of two as much), never past it.
+  const noise = (x: number, y: number) => (twin ? Math.max(-1, Math.min(1, (smoothNoise(seed, scale, x, y) + smoothNoise(seed, scale, ...twin(x, y))) * Math.SQRT1_2)) : smoothNoise(seed, scale, x, y));
   if (!(scale > 0) || !Number.isFinite(scale)) throw new Error("The noise's scale must be above 0.");
   const changed: number[] = [];
   for (const i of ids) {
     const x = i % t.width, y = Math.floor(i / t.width);
-    const raw = Math.max(WORD_MIN, Math.min(WORD_MAX, Math.round(t.corners[i].rawHeight + smoothNoise(seed, scale, x, y) * amount * weight(i))));
+    const raw = Math.max(WORD_MIN, Math.min(WORD_MAX, Math.round(t.corners[i].rawHeight + noise(x, y) * amount * weight(i))));
     if (raw === t.corners[i].rawHeight) continue;
     touch(i);
     setWord(t, i, raw);

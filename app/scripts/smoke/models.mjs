@@ -24,16 +24,22 @@ async function graphicsModes(page, found) {
     await until("the project", () => page.evaluate(`w3.workspace.project()?.root === ${lit(root)}`));
   };
   await page.evaluate(`(async () => { const h = w3Workbench.host; await Promise.all(h.extensions.filter((e) => !e.disabled).map((e) => h.activate(e))); })()`);
-  // The doodads: a bridge, a wall end cap (two variations) and a tall pillar (nine), all with Reforged models; and the
+  // The doodads: a bridge (two variations), a tall pillar (nine) and a tower, all with Reforged models only; and the
   // Exterior Wall, whose Classic model (RuinsWall0\RuinsWall0.mdx) no folder has while its HD art (file:hd,
   // RuinTomb\…\ExteriorWall) is in both Reforged sets: Convert takes that.
-  const TYPES = ["LCcb", "YSw5", "LCpt", "LCct", "EW00"];
+  const TYPES = ["LCcb", "LCpt", "LCct", "EW00"];
+  // A wall end cap: two variations, of which Classic stores the one file without a number (CityWallEndcap.mdx). That
+  // file is shown, so no mode misses a model. The bridge and the pillar are the same in HD (CapitalBridge.mdx,
+  // PillarTall.mdx): an HD map reports neither.
+  const PLAIN = "YSw5";
+  // The Detonator's model is in the DE set alone: the type an HD-only map reports.
+  const DE_ONLY = "YOdt";
   const SPLIT_UNITS = ["ngrk", "nogm"];
-  const make =(name, modes) => {
+  const make = (name, modes, more = []) => {
     const root = join(dir, name);
     cpSync(FIXTURE, root, { recursive: true });
     const doo = json(join(root, "map", "war3map.doo.json"));
-    TYPES.forEach((id, i) => doo.doodads.push({ ...doo.doodads[0], id, skinId: id, variation: 0, position: [256 + i * 128, 256, 0] }));
+    [...TYPES, PLAIN, ...more].forEach((id, i) => doo.doodads.push({ ...doo.doodads[0], id, skinId: id, variation: 0, position: [256 + i * 128, 256, 0] }));
     put(join(root, "map", "war3map.doo.json"), doo);
     // Units whose Classic model isn't their HD one (UnitSkin.txt file:sd and file:hd: the mud golem's HD MudGolem,
     // Classic RockGolem; the Ogre Mauler's OgreMauler, Ogre): every mode has its own, so none may be reported.
@@ -75,6 +81,7 @@ async function graphicsModes(page, found) {
   let list = await check();
   const missing = list.filter((p) => /no model in Classic/.test(p.message));
   if (missing.length !== TYPES.length) fail(`Classic only: ${missing.length} of ${TYPES.length} types reported: ${list.map((p) => p.message).join(" | ").slice(0, 300)}`);
+  if (list.some((p) => p.message.includes(`(${PLAIN})`))) fail(`Classic only: ${PLAIN} is reported, whose file without a number Classic has: ${list.find((p) => p.message.includes(`(${PLAIN})`)).message}`);
   for (const p of missing) {
     if (!/Classic can be made from the (DE|HD) model /.test(p.message)) fail(`the message doesn't say which model it converts from: ${p.message}`);
     if (!p.fixes.some((f) => /^Convert/.test(f))) fail(`no convert fix: ${p.message}`);
@@ -96,7 +103,7 @@ async function graphicsModes(page, found) {
     if (!w3d.original.some((o) => o.base === id && o.mods.some((m) => m.field === "dfil" && /^war3mapImported.Classic/.test(m.value)))) fail(`${id}'s model is not in the object data after converting all at once`);
   }
   // The exact files each conversion lists: its folder, its first variation, and a texture.
-  for (const [folder, first] of [["CapitalBridge", "CapitalBridge0"], ["CityWallEndcap", "CityWallEndcap0"], ["PillarTall", "PillarTall0"], ["CapitalTower", "CapitalTower"], ["ExteriorWall", "ExteriorWall"]]) {
+  for (const [folder, first] of [["CapitalBridge", "CapitalBridge0"], ["PillarTall", "PillarTall0"], ["CapitalTower", "CapitalTower"], ["ExteriorWall", "ExteriorWall"]]) {
     const want = ["war3mapImported", "Classic", folder, first + ".mdx"].join(String.fromCharCode(92)).toLowerCase();
     if (!imports.includes(want)) fail(`${want} is missing from the import list after converting all at once`);
     const prefix = ["war3mapImported", "Classic", folder, ""].join(String.fromCharCode(92)).toLowerCase();
@@ -109,11 +116,13 @@ async function graphicsModes(page, found) {
   verify(classic, "classic");
 
   // ---- HD only: import the Reforged model ------------------------------------------------
-  const hd = make("hd", 2);
+  const hd = make("hd", 2, [DE_ONLY]);
   await openProject(hd);
   list = await check();
   const gaps = list.filter((p) => /no model in Reforged \(HD\)/.test(p.message));
-  if (!gaps.length) fail(`HD only: no type reported without a Reforged model (control): ${list.map((p) => p.message).join(" | ").slice(0, 300)}`);
+  if (!gaps.some((p) => p.message.includes(`(${DE_ONLY})`))) fail(`HD only: ${DE_ONLY} isn't reported without a Reforged model: ${list.map((p) => p.message).join(" | ").slice(0, 300)}`);
+  const shown = gaps.filter((p) => ["LCcb", "LCpt"].some((id) => p.message.includes(`(${id})`)));
+  if (shown.length) fail(`HD only: reported, though HD has the file without a number: ${shown.map((p) => p.message).join(" | ").slice(0, 300)}`);
   for (const p of gaps) {
     const id = /\((\w{4})\)/.exec(p.message)?.[1];
     const err = await fix(`(${id})`, "Import");

@@ -697,7 +697,7 @@ async function deleteUnlisted(w3: W3Api, root: string | undefined, file: string,
   });
 }
 
-interface PlacedEntry { id: string; variation?: number; position: number[] }
+export interface PlacedEntry { id: string; variation?: number; position: number[] }
 
 /** The graphics modes: the map info's supported-modes bit, and the game folder searched before
  *  the Classic one (bits as the game's maps use them: Classic campaign 1, Reforged campaign 2,
@@ -749,7 +749,9 @@ function runGameModels(w3: W3Api, s: RunScope): Promise<GameModels> {
   return known;
 }
 
-async function classicModels(w3: W3Api, s: RunScope): Promise<Problem[]> {
+/** Placed objects whose model a graphics mode the map supports hasn't got (invisible there), and imported models one mode
+ *  never reads. `placed`: only these objects, in place of the map's placed ones and its imports (place_objects). */
+export async function classicModels(w3: W3Api, s: RunScope, placed?: { key: "units" | "doodads"; list: PlacedEntry[] }): Promise<Problem[]> {
   const readJson = <T>(_: W3Api, path: string) => s.doc<T>(path);
   const info = await readJson<{ supportedModes?: number }>(w3, "map/war3map.w3i.json");
   const supported = MODES.filter((m) => (info?.supportedModes ?? 1) & m.bit);
@@ -814,7 +816,7 @@ async function classicModels(w3: W3Api, s: RunScope): Promise<Problem[]> {
   /** The models told of (plain paths as plainPath gives them). */
   const told = new Set<string>();
   for (const [file, key] of [["map/war3mapUnits.doo.json", "units"], ["map/war3map.doo.json", "doodads"]] as const) {
-    const list = (await readJson<Record<string, PlacedEntry[]>>(w3, file))?.[key] ?? [];
+    const list = placed ? (placed.key === key ? placed.list : []) : (await readJson<Record<string, PlacedEntry[]>>(w3, file))?.[key] ?? [];
     const missing = new Map<string, { items: PlacedEntry[]; paths: Set<string>; modes: Set<string> }>();
     for (const p of list) {
       const kind = kindOf(p.id, key === "units");
@@ -828,6 +830,9 @@ async function classicModels(w3: W3Api, s: RunScope): Promise<Problem[]> {
         const stem = model.replace(/\.(mdl|mdx)$/i, "");
         const path = `${stem}${variations > 1 ? p.variation ?? 0 : ""}.mdx`;
         if (!(await missingIn(path)).includes(mode)) continue;
+        // A variation without its numbered file shows the type's plain one, as the terrain view draws it (plainModelPath:
+        // the City wall endcap YSw5 has only CityWallEndcap.mdx in Classic).
+        if (variations > 1 && !(await missingIn(`${stem}.mdx`)).includes(mode)) continue;
         // The 3.0 art reads the type's HD model when its own isn't stored (reforgedArt: EW00's RuinsWall0).
         const reforged = mode.art === "de" ? reforgedModel(p.id, kind, p.variation ?? 0) : undefined;
         if (reforged && reforged.toLowerCase() !== path.toLowerCase() && !(await missingIn(reforged)).includes(mode)) continue;
@@ -920,6 +925,7 @@ async function classicModels(w3: W3Api, s: RunScope): Promise<Problem[]> {
       for (const p of paths) told.add(plainPath(p));
     }
   }
+  if (placed) return out;
   // Imported models one graphics mode never reads: a Reforged version alone (_HD.w3mod\…) on a map that supports
   // Classic, where nothing stands in for it (placed objects with it are told of above), and on a map that supports no
   // Reforged mode at all, any Reforged version.

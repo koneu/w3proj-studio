@@ -33,6 +33,8 @@ export const NEUTRAL = 20;
 
 export const PARTIAL_PALETTE = "Only some subterrains are open: the tileset and the ground tile and cliff lists are the whole map's, so they can only be added to here. Open all subterrains (Open Subterrains…) to reorder, remove or change the tileset.";
 
+export interface MissingTexture { texture: string; error: string; ids: string[] }
+
 export interface OpenedEditor {
   /** The project it belongs to. */
   root: string;
@@ -40,6 +42,9 @@ export interface OpenedEditor {
   screenshot: (size: number, area: Area | null, angle: ViewAngle, colors: { rgba: Uint8Array; width: number; height: number } | null, hide: ReturnType<typeof hiddenInPicture>) => Promise<string>;
   /** Rebuilds the derived files; without `before` shadows stay, as nothing is known to have changed. */
   derive: (before?: RebuildFrom) => Promise<void>;
+  /** The textures the view couldn't read or decode, each with why and the types of the placed objects using it: those
+   *  show wrong in it, so in a screenshot too. */
+  missingTextures: () => MissingTexture[];
   /** What Export Minimap draws, as the editor has it now (unsaved edits included). */
   minimapSource: () => Promise<ExportSource>;
   /** Sets the flags `follow` names on its objects of war3map.doo (the map script's GAME_PLACED, map-script

@@ -11,7 +11,7 @@ import type { ExtensionContext, W3Api } from "../../extensions/api";
 import type { HostElement } from "../../extensions/domtypes";
 import { PROBLEMS_SERVICE, type CheckedGroup, type GraphicsMode, type Problem, type ProblemCheck, type ProblemsService } from "../../extensions/services";
 import { graphicsModeOf } from "./mode";
-import { builtinChecks } from "./checks";
+import { builtinChecks, classicModels } from "./checks";
 import { MANIFEST_FILE, MELEE_SETTINGS, MINIMAL_MANIFEST, addDisabled, setMelee, type MeleeSetting, applySeverity, disabledIds, isDisabled, meleeToolRefusal, noChecksConfig, readChecksConfig, type ChecksConfig } from "./checkconfig";
 import { aboutOf, emptyIgnore, IGNORE_FILE, isIgnored, parseIgnore, serializeIgnore, type IgnoreFile } from "./ignore";
 import { deleteInvalid } from "./invalid";
@@ -100,6 +100,11 @@ export function activate(w3: W3Api, ctx: ExtensionContext, view?: (el: HostEleme
     },
     async meleeRefusal() {
       return meleeToolRefusal(await readChecksConfig(() => w3.workspace.readText(MANIFEST_FILE), () => w3.backend.invoke<boolean>("fs_exists", { path: w3.workspace.resolve(MANIFEST_FILE) })));
+    },
+    async invisibleModels(key, list) {
+      const cfg = await readChecksConfig(() => w3.workspace.readText(MANIFEST_FILE), () => w3.backend.invoke<boolean>("fs_exists", { path: w3.workspace.resolve(MANIFEST_FILE) }));
+      if (isDisabled(cfg.config, "classicModels")) return [];
+      return (await classicModels(w3, new RunScope(w3), { key, list })).map((p) => p.message);
     },
     problems: all,
   };

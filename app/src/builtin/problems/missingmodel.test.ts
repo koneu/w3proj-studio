@@ -7,8 +7,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { W3Api } from "../../extensions/api";
-import type { Problem } from "../../extensions/services";
+import { PROBLEMS_SERVICE, type Problem, type ProblemsService } from "../../extensions/services";
 import { builtinChecks, offersReforgedReplace, reforgedChoices } from "./checks";
+import { activate } from "./core";
 import { conversionPlans, variationFiles } from "./reforged";
 
 /** SLK text of a table: the first row is the header. */
@@ -26,7 +27,7 @@ const TEXT: Record<string, string> = {
     ["dfil", "file", "Profile", "-1", "0", "0", "art", "", "1", "model"],
     ["dvar", "numVar", "Profile", "-1", "0", "0", "art", "", "2", "int"],
   ]),
-  "Doodads/Doodads.slk": slk([["doodID", "comment"], ["EW00", "Exterior Wall"], ["HDGO", "HD Gone"], ["DEGO", "DE Gone"], ["DEWN", "DE Own Gone"], ["LRef", "Reforged Only"]]),
+  "Doodads/Doodads.slk": slk([["doodID", "comment"], ["EW00", "Exterior Wall"], ["HDGO", "HD Gone"], ["DEGO", "DE Gone"], ["DEWN", "DE Own Gone"], ["LRef", "Reforged Only"], ["PLVR", "Plain Endcap"]]),
   "Doodads/DoodadSkins.txt": [
     // Classic's model is in no folder; the HD and DE art is in both Reforged sets.
     "[EW00]", "numVar=1", "file=Doodads\\Ruins\\Terrain\\RuinsWall0\\RuinsWall0", "file:hd=Doodads\\RuinTomb\\Structures\\ExteriorWall\\ExteriorWall",
@@ -38,12 +39,14 @@ const TEXT: Record<string, string> = {
     "[DEWN]", "numVar=1", "file=Doodads\\Plain\\Rock", "file:de=Doodads\\Gone\\DeRock", "file:hd=Doodads\\RuinTomb\\Structures\\ExteriorWall\\ExteriorWall",
     // One path for every mode, stored only in the Reforged sets (two variations).
     "[LRef]", "numVar=2", "file=Doodads\\Reforged\\Bridge",
+    // Two variations, but Classic stores one file without a number (as the game's YSw5).
+    "[PLVR]", "numVar=2", "file=Doodads\\Plain\\Endcap",
   ].join("\n"),
 };
 const LIST = [
   ...Object.keys(TEXT).map((p) => `War3.w3mod:${p}`),
   `War3.w3mod:_HD.w3mod:${WALL_HD}`, `War3.w3mod:_DE.w3mod:${WALL_HD}`,
-  "War3.w3mod:Doodads/Plain/Rock.mdx",
+  "War3.w3mod:Doodads/Plain/Rock.mdx", "War3.w3mod:Doodads/Plain/Endcap.mdx",
   "War3.w3mod:_HD.w3mod:Doodads/Reforged/Bridge0.mdx", "War3.w3mod:_HD.w3mod:Doodads/Reforged/Bridge1.mdx",
   "War3.w3mod:_DE.w3mod:Doodads/Reforged/Bridge0.mdx", "War3.w3mod:_DE.w3mod:Doodads/Reforged/Bridge1.mdx",
   "War3.w3mod:_HD.w3mod:Units/Other/HdOnly.mdx",
@@ -60,6 +63,7 @@ function project(modes: number, ids: string[], w3d?: unknown, more: Record<strin
   };
   const text: Record<string, string> = Object.fromEntries(Object.entries(docs).map(([k, v]) => [k, JSON.stringify(v)]));
   const none = { dispose() {} };
+  const services = new Map<string, unknown>();
   const state = { root: "/proj", written: [] as string[] };
   const w3 = {
     workspace: {
@@ -71,8 +75,8 @@ function project(modes: number, ids: string[], w3d?: unknown, more: Record<strin
       writeText: async (p: string, t: string) => { state.written.push(`${state.root}/${p}`); text[p] = t; },
       onDidChange: () => none, onDidSave: () => none,
     },
-    backend: { invoke: async (command: string, args?: { text?: string }) => {
-      if (command === "fs_exists") return false;
+    backend: { invoke: async (command: string, args?: { text?: string; path?: string }) => {
+      if (command === "fs_exists") return args?.path === "/proj/w3proj.toml" && "w3proj.toml" in text;
       if (command === "codec_canonicalize") return args!.text;
       throw new Error(`${command}: not in this test`);
     } },
@@ -86,10 +90,17 @@ function project(modes: number, ids: string[], w3d?: unknown, more: Record<strin
     settings: { get: () => undefined },
     commands: { register: () => none, execute: async () => {} },
     window: { showError() {}, showInfo() {} },
+    statusBar: { add: () => ({ text: "", tooltip: "", dispose() {} }) }, views: { register: () => none, refresh() {}, show: async () => {} }, mcp: { registerTool: () => none },
+    services: { provide: (id: string, impl: unknown) => { services.set(id, impl); return none; } },
   } as unknown as W3Api;
   const checks = builtinChecks(w3);
   const run = (id: string) => checks.find((c) => c.id === id)!.run() as Promise<Problem[]>;
-  return { graphics: () => run("classicModels"), objectPaths: () => run("objectPaths"), state, text };
+  /** The extension's service, as other extensions get it. */
+  const service = () => {
+    activate(w3, { extensionId: "w3.problems", extensionPath: null, subscriptions: [] });
+    return services.get(PROBLEMS_SERVICE) as ProblemsService;
+  };
+  return { service, graphics: () => run("classicModels"), objectPaths: () => run("objectPaths"), state, text };
 }
 
 const labels = (p: Problem | undefined) => p?.fixes?.map((f) => f.label) ?? [];
@@ -201,4 +212,26 @@ test("a custom type's warning is labelled with its own name (the skin file's win
   const skin = { custom: [{ base: "LRef", id: "D000", mods: [{ field: "dnam", value: "Skin name" }] }] };
   const got = (await project(1, [], w3d, { "map/war3mapSkin.w3d.json": skin }).objectPaths()).map((x) => x.location);
   assert.deepEqual(got.map((l) => l?.split(" \u203a ")[0]), ["Skin name (D000)", "Reforged Only (D001)"]);
+});
+
+test("invisibleModels judges the objects it is given, not the placed ones", async () => {
+  const spots = (id: string, n: number) => Array.from({ length: n }, (_, i) => ({ id, variation: 0, position: [i * 128, 0, 0] }));
+  // On the map: a wall without a Classic model. Asked about: another type.
+  const service = project(3, ["EW00"]).service();
+  const told = await service.invisibleModels("doodads", spots("HDGO", 3));
+  assert.equal(told.length, 1, told.join("\n"));
+  assert.match(told[0], /^HD Gone \(HDGO\): no model in Reforged \(HD\) graphics, invisible there; placed 3×/);
+  assert.equal((await service.invisibleModels("doodads", spots("EW00", 1))).length, 1);
+  assert.deepEqual(await project(1, []).service().invisibleModels("doodads", spots("HDGO", 1)), [], "a Classic map: its Classic model is there");
+  assert.deepEqual(await service.invisibleModels("units", []), []);
+  // The project switched the check off: nothing is said here either.
+  const off = project(3, []);
+  off.text["w3proj.toml"] = '[checks]\ndisable = ["classicModels"]\n';
+  assert.deepEqual(await off.service().invisibleModels("doodads", spots("HDGO", 1)), []);
+});
+
+test("a variation without its numbered file shows the type's plain one: nothing is missing", async () => {
+  assert.deepEqual((await project(7, ["PLVR"]).graphics()).map((x) => x.message), []);
+  // The control: two variations and no plain file either, Classic has none.
+  assert.equal((await project(7, ["LRef"]).graphics()).length, 1);
 });

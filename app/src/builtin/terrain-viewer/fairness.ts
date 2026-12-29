@@ -68,13 +68,22 @@ export interface FairnessReport {
 
 const round = (n: number) => Math.round(n);
 
+/** The cells whose middle is at most `ring` and a half cells from `at` (cells from the grid's first), low and high: as
+ *  many on either side. Most objects stand on a cell's edge, where counting from the cell `at` falls in would take one
+ *  more on the high side: a mine (8 cells wide) was then reached from the north and east only, and mirrored starts
+ *  got different walks to it. */
+const cellsRound = (at: number, ring: number): [number, number] => [Math.ceil(at - ring - 1), Math.floor(at + ring)];
+
+/** How far from their middle (cells) mines, camps and trees are looked for open ground: past a mine's 8 blocked cells, and
+ *  past the 4 of a tree with a 4x4 pathing texture (with less, every such tree counted as out of reach). */
+const RING = { mine: 4, camp: 2, tree: 2 } as const;
+
 /** The shortest walk to anything within `ring` cells of (x, y): a mine, a tree or a building stands on blocked cells, so the nearest open one is where a unit gets to. */
 function reach(dist: Float32Array, w: number, h: number, offsetX: number, offsetY: number, x: number, y: number, ring: number): number {
-  const cx = Math.floor((x - offsetX) / CELL), cy = Math.floor((y - offsetY) / CELL);
+  const [x0, x1] = cellsRound((x - offsetX) / CELL, ring), [y0, y1] = cellsRound((y - offsetY) / CELL, ring);
   let best = Infinity;
-  for (let dy = -ring; dy <= ring; dy++) {
-    for (let dx = -ring; dx <= ring; dx++) {
-      const nx = cx + dx, ny = cy + dy;
+  for (let ny = y0; ny <= y1; ny++) {
+    for (let nx = x0; nx <= x1; nx++) {
       if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
       const d = dist[ny * w + nx];
       if (d < best) best = d;
@@ -121,11 +130,14 @@ export async function computeFairness(input: FairnessInput, opts: { cancelled?: 
   else if (!mines.some((m) => starts.some((s) => Math.hypot(m.x - s.x, m.y - s.y) <= MAIN_RANGE))) notes.push(`No gold mine lies within ${MAIN_RANGE} of a start: the own-mine row is empty.`);
   if (!camps.length) notes.push("This map has no creep camps: the camp rows are empty.");
 
-  // One walk per start, from its own cell; the distance is walked, round what stands in the way.
+  // One walk per start, from its own cell (on an edge between cells, from those beside it, so that mirrored starts walk
+  // alike); the distance is walked, round what stands in the way.
   const dists: Float32Array[] = [];
   for (const s of starts) {
     if (opts.cancelled?.()) return null;
-    const d = await walkDistance(grid.blocked, w, h, [[Math.floor((s.x - offsetX) / CELL), Math.floor((s.y - offsetY) / CELL)]], { cancelled: opts.cancelled });
+    const [x0, x1] = cellsRound((s.x - offsetX) / CELL, 0), [y0, y1] = cellsRound((s.y - offsetY) / CELL, 0);
+    const from = [[x0, y0], [x1, y0], [x0, y1], [x1, y1]] as [number, number][];
+    const d = await walkDistance(grid.blocked, w, h, from, { cancelled: opts.cancelled });
     if (!d) return null;
     dists.push(d);
   }
@@ -142,21 +154,21 @@ export async function computeFairness(input: FairnessInput, opts: { cancelled?: 
   add({ id: "mine.own", label: "Walk to the own gold mine", unit: "distance", cells: starts.map((s, i) => {
     const mine = mines.filter((m) => Math.hypot(m.x - s.x, m.y - s.y) <= MAIN_RANGE).sort((a, b) => Math.hypot(a.x - s.x, a.y - s.y) - Math.hypot(b.x - s.x, b.y - s.y))[0];
     if (!mine) return cell(null, "none", [s.x, s.y]);
-    const d = walk(i, mine.x, mine.y, 4);
+    const d = walk(i, mine.x, mine.y, RING.mine);
     return cell(d, walkText(d), [mine.x, mine.y]);
   }) });
   add({ id: "mine.expansion", label: "Walk to the nearest expansion mine", unit: "distance", cells: starts.map((s, i) => {
     let best: { d: number; m: (typeof mines)[number] } | null = null;
     for (const m of mines) {
       if (owned.has(m)) continue;
-      const d = walk(i, m.x, m.y, 4);
+      const d = walk(i, m.x, m.y, RING.mine);
       if (d !== null && (!best || d < best.d)) best = { d, m };
     }
     return best ? cell(best.d, walkText(best.d), [best.m.x, best.m.y]) : cell(null, mines.some((m) => !owned.has(m)) ? "unreachable" : "none", [s.x, s.y]);
   }) });
 
   // Camps: by rank of walking distance from each start, with the camp's total creep level.
-  const ranked = starts.map((_, i) => camps.map((c) => ({ c, d: walk(i, c.x, c.y, 2) })).sort((a, b) => (a.d ?? Infinity) - (b.d ?? Infinity)));
+  const ranked = starts.map((_, i) => camps.map((c) => ({ c, d: walk(i, c.x, c.y, RING.camp) })).sort((a, b) => (a.d ?? Infinity) - (b.d ?? Infinity)));
   const ranks = Math.min(CAMP_RANKS, camps.length);
   if (camps.length > CAMP_RANKS) notes.push(`The map has ${camps.length} creep camps; the table compares the ${CAMP_RANKS} nearest to each start.`);
   for (let k = 0; k < ranks; k++) {
@@ -174,7 +186,7 @@ export async function computeFairness(input: FairnessInput, opts: { cancelled?: 
   // Lumber: trees a walk of at most walkRange away.
   add({ id: "lumber", label: `Trees within a ${walkRange} walk`, unit: "count", cells: starts.map((s, i) => {
     let n = 0;
-    for (const [x, y] of trees) { const d = reach(dists[i], w, h, offsetX, offsetY, x, y, 1); if (d <= walkRange) n++; }
+    for (const [x, y] of trees) { const d = reach(dists[i], w, h, offsetX, offsetY, x, y, RING.tree); if (d <= walkRange) n++; }
     return cell(n, String(n), [s.x, s.y]);
   }) });
 
